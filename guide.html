@@ -4,20 +4,20 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Musixmatch Contributor Viewer - Documentation & Guide</title>
-  <meta name="description" content="Learn how to install and use the Musixmatch Contributor Viewer script for Musixmatch Studio.">
+  <meta name="description" content="Learn how to install and use the Musixmatch Contributor Viewer script for the Musixmatch studio.">
   <link rel="canonical" href="https://bryyce19.github.io/mxm-contribs/guide" />
 
   <!-- Open Graph meta tags -->
   <meta property="og:site_name" content="Musixmatch Contributor Viewer">
   <meta property="og:title" content="Musixmatch Contributor Viewer - Documentation & Guide">
-  <meta property="og:description" content="Learn how to enhance Musixmatch Studio with contributor tools, filters, and more.">
+  <meta property="og:description" content="Install the viewer, check track history and understand overwrite permissions in the Musixmatch studio.">
   <meta property="og:image" content="https://bryyce19.github.io/mxm-contribs/img/splashfinalv5.png">
   <meta property="og:url" content="https://bryyce19.github.io/mxm-contribs/guide">
   <meta property="og:type" content="website">
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Musixmatch Contributor Viewer - Documentation & Guide">
-  <meta name="twitter:description" content="Learn how to enhance Musixmatch Studio with contributor tools, filters, and more.">
+  <meta name="twitter:description" content="Install the viewer, check track history and understand overwrite permissions in the Musixmatch studio.">
   <meta name="twitter:image" content="https://bryyce19.github.io/mxm-contribs/img/splashfinalv5.png">
   <meta name="theme-color" content="#FF5228">
   
@@ -35,67 +35,18 @@
   }
   </script>
   <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="./site-header.css">
+  <script src="./site-header.js" defer></script>
   <style>
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background: #f9f9f9;
-      text-align: center;
-      padding: 40px;
-    }
-
     /* Highlighted text selection color */
     ::selection {
       background: rgba(255, 82, 40, 0.18);
       color: #222;
     }
+
     ::-moz-selection {
       background: rgba(255, 82, 40, 0.18);
       color: #222;
-    }
-
-    .header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 30px;
-      padding: 0;
-      width: 100%;
-      max-width: 1200px;
-      margin-left: auto;
-      margin-right: auto;
-    }
-
-    .header img {
-      max-height: 50px;
-      max-width: 200px;
-      width: auto;
-      height: auto;
-    }
-
-    .header-links {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-shrink: 0;
-    }
-
-    .header-link {
-      font-size: 20px;
-      color: #333;
-      text-decoration: none;
-      cursor: pointer;
-      transition: all 0.2s ease;
-      width: 36px;
-      height: 36px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 8px;
-    }
-
-    .header-link:hover {
-      color: #FF5228;
-      background: rgba(255, 82, 40, 0.1);
     }
 
     /* Three-dot menu styles */
@@ -109,9 +60,10 @@
       right: 0;
       background: white;
       border-radius: 12px;
-      box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
       padding: 8px;
       min-width: 200px;
+      visibility: hidden;
       opacity: 0;
       transform: translateY(-10px);
       pointer-events: none;
@@ -122,6 +74,7 @@
     .menu-popup.active {
       opacity: 1;
       transform: translateY(0);
+      visibility: visible;
       pointer-events: all;
     }
 
@@ -156,130 +109,6 @@
       margin: 8px 0;
     }
 
-    .menu-trigger {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 36px;
-      height: 36px;
-      border-radius: 8px;
-      transition: all 0.2s ease;
-    }
-
-    .menu-trigger:hover {
-      background: rgba(255, 82, 40, 0.1);
-    }
-
-    h1 {
-      color: #333;
-      margin-bottom: 40px;
-    }
-
-    .guide-container {
-      max-width: 800px;
-      margin: 0 auto;
-      text-align: left;
-    }
-
-    .section-block {
-      background: white;
-      border-radius: 12px;
-      padding: 25px;
-      margin-bottom: 20px;
-      box-shadow: 0 4px 12px rgba(0,0,0,0.05);
-      border: 1px solid #eee;
-      transition: transform 0.2s ease;
-      overflow-wrap: break-word;
-      word-wrap: break-word;
-      word-break: break-word;
-      hyphens: auto;
-    }
-
-    .section-block:hover {
-      transform: translateY(-2px);
-    }
-
-    .section-header {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin-bottom: 20px;
-      padding-bottom: 15px;
-      border-bottom: 1px solid #eee;
-    }
-
-    .section-header i {
-      font-size: 24px;
-      color: #FF5228;
-    }
-
-    .section-title {
-      font-size: 20px;
-      font-weight: 600;
-      color: #333;
-      margin: 0;
-    }
-
-    .section-content {
-      color: #444;
-      line-height: 1.6;
-      overflow-wrap: break-word;
-      word-wrap: break-word;
-      word-break: break-word;
-    }
-
-    .section-content ul, .section-content ol {
-      margin: 0;
-      padding-left: 20px;
-      overflow-wrap: break-word;
-      word-wrap: break-word;
-      word-break: break-word;
-    }
-
-    .section-content li {
-      margin-bottom: 8px;
-      display: flex;
-      align-items: flex-start;
-      gap: 8px;
-      overflow-wrap: break-word;
-      word-wrap: break-word;
-      word-break: break-word;
-    }
-
-    .section-content li i {
-      margin-top: 3px;
-      width: 16px;
-      text-align: center;
-    }
-
-    .permission-table {
-      width: 100%;
-      border-collapse: separate;
-      border-spacing: 0;
-      margin: 15px 0;
-      table-layout: fixed;
-    }
-
-    .permission-table th,
-    .permission-table td {
-      padding: 12px;
-      text-align: left;
-      border-bottom: 1px solid #eee;
-      overflow-wrap: break-word;
-      word-wrap: break-word;
-      word-break: break-word;
-    }
-
-    .permission-table th {
-      background: #f9f9f9;
-      font-weight: 600;
-      color: #333;
-    }
-
-    .permission-table tr:hover {
-      background: rgba(255, 82, 40, 0.05);
-    }
-
     .back-button {
       display: inline-flex;
       align-items: center;
@@ -299,52 +128,7 @@
       transform: translateY(-2px);
     }
 
-    .install-button {
-      display: inline-block;
-      background: #FF5228;
-      color: white;
-      padding: 12px 24px;
-      border-radius: 8px;
-      text-decoration: none;
-      font-weight: 500;
-      margin: 15px 0;
-      transition: all 0.2s ease;
-    }
-
-    .install-button:hover {
-      background: #f86f4e;
-      transform: translateY(-2px);
-    }
-
     @media screen and (max-width: 480px) {
-      .header {
-        margin-bottom: 20px;
-      }
-
-      .header img {
-        max-height: 40px;
-        max-width: 150px;
-      }
-
-      .header-links {
-        gap: 8px;
-      }
-
-      .header-link {
-        width: 32px;
-        height: 32px;
-        font-size: 18px;
-      }
-
-      .section-block {
-        padding: 20px;
-        margin: 0 10px 20px;
-      }
-
-      .section-title {
-        font-size: 18px;
-      }
-
       .menu-popup {
         position: fixed;
         top: auto;
@@ -393,77 +177,119 @@
       .menu-backdrop.active {
         display: block;
       }
-
-      .section-content {
-        font-size: 14px;
-      }
-
-      .permission-table th,
-      .permission-table td {
-        padding: 8px;
-        font-size: 13px;
-      }
-
-      .permission-table th:first-child,
-      .permission-table td:first-child {
-        width: 40px;
-      }
     }
 
-    strong {
-      font-weight: 600;
-      margin: 0;
-      padding: 0;
+    .menu-popup { max-height: 80dvh; overflow-y: auto; }
+
+
+    .intro { margin: 0 auto; color: #606060; line-height: 1.5; }
+
+    main {
+      display: grid;
+      grid-template-columns: 195px minmax(0, 1fr);
+      gap: 6%;
+      max-width: 940px;
+      margin: 46px auto 0;
+      text-align: left;
+      line-height: 1.6;
     }
-    .modern-warning {
-      display: flex;
-      align-items: flex-start;
-      gap: 16px;
-      background: #fffbe6;
-      color: #8a6d3b;
-      border-radius: 16px;
-      box-shadow: 0 2px 12px rgba(255, 205, 0, 0.08);
-      padding: 18px 24px;
-      margin: 24px auto 0 auto;
-      max-width: 800px;
+
+    main nav { position: sticky; top: 24px; align-self: start; }
+    main nav strong { display: block; margin: 0 0 10px 12px; }
+    main nav a {
+      display: block;
+      color: #555;
+      font-size: 15px;
+      padding: 9px 12px;
+      border-left: 2px solid #ddd;
+      text-decoration: none;
+    }
+
+    main nav a:hover, main nav a[aria-current] {
+      border-color: #ff5228;
+      color: #a63615;
+      background: #fff0eb;
+    }
+
+    section { scroll-margin-top: 24px; }
+    section + section { border-top: 1px solid #ddd; margin-top: 34px; padding-top: 30px; }
+    h2 { font-size: 23px; letter-spacing: -0.025em; margin: 0 0 14px; line-height: 1.3; }
+    h3 { font-size: 17px; margin: 22px 0 4px; }
+    article p, li, dd { color: #505050; margin: 6px 0 12px; }
+    article strong, dt { color: #292929; font-weight: 600; }
+    article a { color: #b63a18; text-underline-offset: 3px; }
+    article a:hover { color: #8e2a10; }
+    ol { padding-left: 23px; margin: 0; }
+    li { padding-left: 6px; }
+    li::marker { color: #bb3e1c; font-weight: 600; }
+    li p { margin-top: 3px; }
+    .install {
+      display: inline-block;
+      margin: 4px 0 8px;
+      padding: 14px 28px;
+      background-color: #FF5228;
+      color: white;
       font-size: 16px;
-      font-weight: 500;
+      line-height: normal;
+      border-radius: 6px;
+      text-decoration: none;
+      transition: background-color 0.3s ease, transform 0.2s ease;
+    }
+
+    .install:hover { color: white; background-color: #f86f4e; transform: scale(1.05); }
+    figure { margin: 22px 0; }
+    figure img { display: block; width: 100%; height: auto; border-radius: 10px; }
+    figcaption { font-size: 14px; margin-top: 7px; color: #606060; }
+    .roles { display: flex; gap: 12px 20px; flex-wrap: wrap; padding: 0; list-style: none; }
+    .roles li { display: flex; align-items: center; gap: 7px; margin: 0; padding: 0; }
+    .roles img { width: 22px; height: 22px; }
+    dd { margin: 2px 0 15px; }
+    details { border-top: 1px solid #ddd; }
+    summary {
       position: relative;
-      z-index: 100;
-      transition: box-shadow 0.2s;
-      text-align: left;
-    }
-    .modern-warning-icon {
-      flex-shrink: 0;
-      font-size: 28px;
-      margin-top: 2px;
-      color: #ffb300;
-      filter: drop-shadow(0 1px 0 #fff9c4);
-    }
-    .modern-warning-text {
-      text-align: left;
-    }
-    .modern-warning-text a {
-      color: #b8860b;
-      text-decoration: underline;
+      list-style: none;
+      cursor: pointer;
       font-weight: 600;
-      transition: color 0.2s;
+      padding: 14px 0 14px 27px;
     }
-    .modern-warning-text a:hover {
-      color: #ff9800;
+
+    summary::-webkit-details-marker { display: none; }
+    summary::before {
+      content: "";
+      position: absolute;
+      width: 7px;
+      height: 7px;
+      left: 4px;
+      top: calc(14px + 0.8em);
+      border: solid #727272;
+      border-width: 0 1.5px 1.5px 0;
+      transform: translateY(-50%) rotate(-45deg);
     }
-    @media screen and (max-width: 600px) {
-      .modern-warning {
-        flex-direction: column;
-        align-items: stretch;
-        padding: 14px 10px;
+
+    details[open] summary::before { transform: translateY(-50%) rotate(45deg); }
+    @media (prefers-reduced-motion: no-preference) {
+      summary::before { transition: transform 180ms ease-out; }
+    }
+
+    details p { margin: 0 0 18px 27px; }
+    @media (max-width: 800px) {
+      main { display: block; max-width: 640px; margin-top: 26px; }
+      main nav { position: static; margin-bottom: 30px; }
+      main nav strong { display: none; }
+      .topics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+      main nav a, main nav a[aria-current] {
+        display: flex;
+        align-items: center;
+        padding: 9px 0;
+        min-height: 26px;
+        border: 0;
+        border-bottom: 1px solid #ddd;
+        background: transparent;
+        color: #a63615;
         font-size: 14px;
-        gap: 8px;
+        font-weight: 500;
       }
-      .modern-warning-icon {
-        font-size: 22px;
-        margin-bottom: 2px;
-      }
+      h2 { font-size: 21px; }
     }
   </style>
 </head>
@@ -480,244 +306,159 @@
   
 <body>
   <div class="header">
-     <a href="index.html"><img src="./img/finallogo.png" alt="Musixmatch Contributor Viewer Logo"></a>
+    <a href="./" aria-label="Contributor Viewer home"><img src="./img/finallogo.png" alt=""></a>
     <div class="header-links">
-      <a href="https://github.com/bryyce19/mxm-contribs" target="_blank" title="GitHub" class="header-link"><i class="fab fa-github"></i></a>
-      <a href="https://lyricscurators.slack.com/team/U07AV1BPT5J" target="_blank" title="Slack" class="header-link"><i class="fab fa-slack"></i></a>
+      <nav class="quick-links" aria-label="Resources">
+        <a href="./guide" aria-current="page">Guide</a>
+        <a href="./changelog">Changelog</a>
+      </nav>
+      <a href="https://github.com/bryyce19/mxm-contribs" target="_blank" title="GitHub" class="header-link"><i
+          class="fab fa-github"></i></a>
+      <a href="https://lyricscurators.slack.com/team/U07AV1BPT5J" target="_blank" title="Slack" class="header-link"><i
+          class="fab fa-slack"></i></a>
       <div class="menu-container">
-        <a class="header-link menu-trigger" href="#" id="menuTrigger" title="More options"><i class="fas fa-ellipsis-v"></i></a>
-        <div class="menu-popup" id="menuPopup">
-          <a href="./changelog" class="menu-item">
-            <i class="fas fa-history"></i> Changelog
-          </a>
-          <div class="menu-divider"></div>
-          <a href="./bugs" class="menu-item">
-            <i class="fas fa-bug"></i> Known Bugs
-          </a>
+        <button type="button" class="header-link menu-trigger" id="menuTrigger" aria-expanded="false"
+          aria-controls="menuPopup" aria-label="More options" title="More options">
+          <i class="fas fa-ellipsis-v" aria-hidden="true"></i>
+        </button>
+        <nav class="menu-popup" id="menuPopup" aria-label="Main">
+          <a href="./changelog" class="menu-item mobile-release"><i class="fas fa-history" aria-hidden="true"></i>Changelog</a>
+          <a href="./bugs" class="menu-item"><i class="fas fa-bug" aria-hidden="true"></i>Known Bugs</a>
           <div class="menu-divider"></div>
           <a href="https://forms.gle/QQGULBDcCeSv9yuG6" target="_blank" class="menu-item">
             <i class="fas fa-lightbulb"></i> Request Feature
           </a>
-          <div class="menu-divider"></div>
           <a href="https://forms.gle/Ce4NLUxQb9oXs1RL7" target="_blank" class="menu-item">
             <i class="fas fa-key"></i> Change Permission
           </a>
-        </div>
+        </nav>
       </div>
     </div>
   </div>
-  <div class="modern-warning">
-    <div class="modern-warning-icon"><i class="fas fa-exclamation-triangle"></i></div>
-    <div class="modern-warning-text">
-      This documentation is <strong>outdated</strong> and missing some feature explanations. For the latest install guide, check out the <a href="https://lyricscurators.slack.com/archives/GMSNG2QGZ/p1752254210059449?thread_ts=1752242168.763869&cid=GMSNG2QGZ" target="_blank">video on Slack</a>!
-    </div>
-  </div>
-
   <div class="menu-backdrop" id="menuBackdrop"></div>
 
   <h1>Documentation</h1>
+  <p class="intro">Musixmatch Contributor Viewer for the studio</p>
 
-  <div class="guide-container">
-    <div class="section-block">
-      <div class="section-header">
-        <i class="fas fa-download"></i>
-        <h2 class="section-title">Installation</h2>
+  <main>
+    <nav aria-label="On this page">
+      <strong>On this page</strong>
+      <div class="topics">
+        <a href="#install">Installation</a>
+        <a href="#viewer">View contributors</a>
+        <a href="#permissions">Overwrite rules</a>
+        <a href="#controls">Viewer controls</a>
+        <a href="#updates">Updates</a>
+        <a href="#help">Troubleshooting</a>
       </div>
-      <div class="section-content">
-        <h3>First, Install Tampermonkey</h3>
+    </nav>
+
+    <article>
+      <section id="install">
+        <h2>Install the viewer</h2>
+        <p>Use the browser where you edit tracks in the Musixmatch studio. You’ll need both the Tampermonkey extension and the Contributor Viewer script.</p>
         <ol>
-          <li><i class="fas fa-arrow-right"></i> Visit <a href="https://www.tampermonkey.net/" target="_blank">tampermonkey.net</a></li>
-          <li><i class="fas fa-arrow-right"></i> Click "Download" and install the extension to your browser</li>
-          <li><i class="fas fa-arrow-right"></i> Once installed, pin the extension to your browser toolbar</li>
-        </ol>
-
-        <h3>Next, Install the Script</h3>
-        <ol>
-          <li><i class="fas fa-arrow-right"></i> Go to the website: <a href="https://bryyce19.github.io/mxm-contribs" target="_blank">bryyce19.github.io/mxm-contribs</a></li>
-          <li><i class="fas fa-arrow-right"></i> Click the Install Script button</li>
-          <li><i class="fas fa-arrow-right"></i> Once installed, you're ready to use the script</li>
-        </ol>
-        <a href="https://bryyce19.github.io/mxm-contribs" class="install-button" target="_blank">
-          <i class="fas fa-download"></i> Install Script
-        </a>
-      </div>
-    </div>
-
-    <div class="section-block">
-      <div class="section-header">
-        <i class="fas fa-sync-alt"></i>
-        <h2 class="section-title">Updating the Script</h2>
-      </div>
-      <div class="section-content">
-        <ol>
-          <li><i class="fas fa-arrow-right"></i> Go to the <a href="https://bryyce19.github.io/mxm-contribs/" target="_blank">main install page</a> and click the <strong>Update Script</strong> button.</li>
-          <li><i class="fas fa-arrow-right"></i> Click the <strong>Update Script</strong> button near the bottom of the page. Tampermonkey will prompt you to update.</li>
-          <li><i class="fas fa-arrow-right"></i> Approve the update in Tampermonkey. That's it! You now have the latest version.</li>
-        </ol>
-        <ul>
-          <li><i class="fas fa-check-circle"></i> Pro-tip: You can check the <a href="./changelog" target="_blank">changelog</a> for what's new in each version :)</li>
-        </ul>
-      </div>
-    </div>
-
-    <div class="section-block">
-      <div class="section-header">
-        <i class="fas fa-play"></i>
-        <h2 class="section-title">Getting Started</h2>
-      </div>
-      <div class="section-content">
-        <h3>To Start</h3>
-        <p>Go to any mission or non-mission studio page on musixmatch.com.</p>
-
-        <h3>Seeing Contributor Info</h3>
-        <ol>
-          <li><i class="fas fa-arrow-right"></i> The first time, a new button (people emoji) will appear in the bottom left</li>
-          <li><i class="fas fa-arrow-right"></i> Click the button to show contributors</li>
-        </ol>
-      </div>
-    </div>
-
-    <div class="section-block">
-      <div class="section-header">
-        <i class="fas fa-shield-alt"></i>
-        <h2 class="section-title">Overwrite Protection</h2>
-      </div>
-      <div class="section-content">
-        <p>The script includes an overwrite protection system that:</p>
-        <ul>
-          <li><i class="fas fa-check"></i> Automatically detects when you attempt to save changes</li>
-          <li><i class="fas fa-check"></i> Shows a confirmation popup if the contributor has specific overwrite preferences</li>
-          <li><i class="fas fa-check"></i> Displays detailed contributor information including:
-            <ul>
-              <li><i class="fas fa-language"></i> Languages they work with</li>
-              <li><i class="fas fa-sticky-note"></i> Special notes for each language</li>
-              <li><i class="fas fa-link"></i> Direct links to their Musixmatch profile and Slack</li>
-            </ul>
+          <li>
+            <strong>Install Tampermonkey.</strong>
+            <p>Choose your browser on <a href="https://www.tampermonkey.net/" target="_blank" rel="noopener">Tampermonkey’s download page</a> and add the extension. If you already have it, check that it’s enabled.</p>
+            <p>In Chrome, open <strong>Manage extensions</strong>, select <strong>Details</strong> for Tampermonkey and turn on <strong>Allow User Scripts</strong> if available. <a href="https://www.tampermonkey.net/faq.php?ext=iikm&amp;q=Q209" target="_blank" rel="noopener">Permission help</a></p>
           </li>
-          <li><i class="fas fa-check"></i> Requires explicit confirmation before proceeding with overwrites</li>
+          <li>
+            <strong>Open the installer.</strong>
+            <p>On the Contributor Viewer homepage, choose <strong>Install Script</strong>, then <strong>Continue to Install</strong>. Tampermonkey opens in a new tab.</p>
+            <a class="install" href="./" target="_blank" rel="noopener"><i class="fas fa-download" aria-hidden="true"></i> Open install page</a>
+          </li>
+          <li>
+            <strong>Confirm in Tampermonkey.</strong>
+            <p>Review the script name, author (Bryce) and requested access. Choose <strong>Install</strong> in Tampermonkey.</p>
+          </li>
+          <li>
+            <strong>Check that it works.</strong>
+            <p>Reload a track in the studio. Look for the 👥 people button near the bottom right. If it’s missing, <a href="#help">check your setup</a>.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section id="viewer">
+        <h2>View contributors</h2>
+        <p>Open a track in <a href="https://curators.musixmatch.com/">the studio</a> or <a href="https://curators-beta.musixmatch.com/">the beta studio</a>. The viewer works in the track editor on <code>/tool</code> pages, including mission tracks.</p>
+        <p>Select the 👥 people button labeled <strong>View Contributors</strong>. The <strong>Most recent</strong> entry shows who last contributed and what they changed. You can also check the contributor card in the studio’s Assistant panel.</p>
+        <p>Earlier edits are grouped by month. Choose <strong>Load More</strong> for older entries. When a name has a chevron, expand it to see language preferences, notes and any profile or Slack links.</p>
+        <h3>Role badges</h3>
+        <ul class="roles">
+          <li><img src="./img/spec1.png" alt="">Specialist</li>
+          <li><img src="./img/curator1.png" alt="">Curator</li>
+          <li><img src="./img/grad1.png" alt="">Graduate or rookie</li>
         </ul>
-      </div>
-    </div>
+        <p>The graduate badge also appears when the viewer can’t identify a role. Check the contributor’s overwrite preferences separately.</p>
+      </section>
 
-    <div class="section-block">
-      <div class="section-header">
-        <i class="fas fa-users"></i>
-        <h2 class="section-title">Contributor Roles</h2>
-      </div>
-      <div class="section-content">
-        <table class="permission-table">
-          <thead>
-            <tr>
-              <th>Icon</th>
-              <th>Role</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><img src="https://github.com/bryyce19/mxm-contribs/blob/main/img/spec1.png?raw=true" alt="Specialist" style="width: 20px; height: 20px;"></td>
-              <td>Specialist</td>
-            </tr>
-            <tr>
-              <td><img src="https://github.com/bryyce19/mxm-contribs/blob/main/img/curator1.png?raw=true" alt="Curator" style="width: 20px; height: 20px;"></td>
-              <td>Curator</td>
-            </tr>
-            <tr>
-              <td><img src="https://github.com/bryyce19/mxm-contribs/blob/main/img/grad1.png?raw=true" alt="Graduate/Rookie" style="width: 20px; height: 20px;"></td>
-              <td>Graduate/Rookie</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+      <section id="permissions">
+        <h2>Before you overwrite an edit</h2>
+        <p>Check the notes for the language you’re editing. When you select <strong>Send</strong>, the viewer checks the latest contributor’s first matching permission record. It can miss a language-specific preference.</p>
+        <dl>
+          <dt>🔓 Overwrites allowed</dt>
+          <dd>You can edit the contribution. Check for any special instructions first.</dd>
+          <dt>🙋‍🔒 Ask first</dt>
+          <dd>The overwrite warning shows 🙋‍♂️. Choose <strong>Cancel</strong> and contact the contributor. Wait for their permission before sending.</dd>
+          <dt>🔒 Don’t overwrite</dt>
+          <dd>Leave the existing work in place. If you spot a mistake, contact the contributor or ask staff for guidance.</dd>
+          <dt>🛠️ Staff discretion</dt>
+          <dd>Use your judgment and follow the guidance for your task.</dd>
+          <dt>No overwrite info</dt>
+          <dd>The Assistant card may show 🔒 No data. The viewer couldn’t confirm a preference. Check with the contributor if you’re unsure.</dd>
+        </dl>
+        <figure>
+          <a href="./img/splashfinalv5.png" target="_blank" rel="noopener"><img src="./img/splashfinalv5.png" alt="Open the full-size studio example showing the overwrite warning and contributor list" width="3024" height="1642" loading="lazy"></a>
+          <figcaption>Overwrite warning and contributor history in the studio.</figcaption>
+        </figure>
+        <p><strong>Proceed Anyway</strong> continues the submission. It doesn’t grant permission. The viewer can also let a submission through without a warning if contributor data hasn’t loaded.</p>
+        <p>To update what others see for your work, use the <a href="https://forms.gle/Ce4NLUxQb9oXs1RL7">permission change form</a>.</p>
+      </section>
 
-    <div class="section-block">
-      <div class="section-header">
-        <i class="fas fa-sliders-h"></i>
-        <h2 class="section-title">User Interface Controls</h2>
-      </div>
-      <div class="section-content">
-        <ul>
-          <li><strong>Theme Toggle</strong> (🌗): Top right corner, switch between dark/light mode</li>
-          <li><strong>Close Viewer</strong> (✖): Click the X icon at the top right</li>
-          <li><strong>Scroll Arrows</strong> (⬆⬇): Use if scroll bar fails (known bug)</li>
-          <li><strong>Debug Mode</strong> (🟢): Right-click the contributor button to toggle debug mode for troubleshooting</li>
-        </ul>
-      </div>
-    </div>
+      <section id="controls">
+        <h2>Viewer controls</h2>
+        <dl>
+          <dt>🌗 Change the theme</dt>
+          <dd>Select the moon in the panel header to switch between light and dark. The viewer remembers your choice in this browser.</dd>
+          <dt>Resize or close the panel</dt>
+          <dd>Drag the left edge to change the width. Right-click the 👥 people button and choose <strong>📏 Reset Panel Size</strong> to restore it. Close with ✖ or click outside the panel.</dd>
+          <dt>📋 Copy the track ID</dt>
+          <dd>Use the clipboard button in the panel header to copy the current track ID when reporting a problem.</dd>
+          <dt>Identify your own contributions</dt>
+          <dd>Right-click the 👥 people button and choose <strong>🙋‍♂️ Set My Name</strong>. Enter your name exactly as it appears on the permission sheet. The viewer skips warnings when the latest name matches yours. Enter <code>REMOVE</code> to clear it.</dd>
+        </dl>
+      </section>
 
-    <div class="section-block">
-      <div class="section-header">
-        <i class="fas fa-exclamation-triangle"></i>
-        <h2 class="section-title">Warnings & Errors</h2>
-      </div>
-      <div class="section-content">
-        <p>The viewer only works on valid studio pages. If the script detects an unsupported page, an error will appear.</p>
-        <p>When attempting to save changes:</p>
-        <ul>
-          <li><i class="fas fa-exclamation-circle"></i> If a contributor has "Ask" permission, you'll see a yellow warning popup</li>
-          <li><i class="fas fa-exclamation-circle"></i> If a contributor has "No" permission, you'll see a red warning popup</li>
-          <li><i class="fas fa-exclamation-circle"></i> Each popup includes detailed contributor information and requires explicit confirmation</li>
-        </ul>
-      </div>
-    </div>
+      <section id="updates">
+        <h2>Update the script</h2>
+        <p>Compare the version in your Tampermonkey dashboard with the newest entry in the <a href="./changelog">changelog</a>.</p>
+        <p>On the <a href="./">homepage</a>, scroll to <strong>More Options</strong> and choose <strong>Update Script</strong>. Review the new version in Tampermonkey, confirm the update and reload your studio tabs.</p>
+      </section>
 
-    <div class="section-block">
-      <div class="section-header">
-        <i class="fas fa-key"></i>
-        <h2 class="section-title">Permission Types</h2>
-      </div>
-      <div class="section-content">
-        <table class="permission-table">
-          <thead>
-            <tr>
-              <th>Icon</th>
-              <th>Permission</th>
-              <th>Description</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>🔓</td>
-              <td>Allows overwrites</td>
-              <td>Contributor allows their work to be overwritten without confirmation</td>
-            </tr>
-            <tr>
-              <td>🙋‍🔒</td>
-              <td>Ask before overwriting</td>
-              <td>Shows a yellow warning popup requiring confirmation before changes</td>
-            </tr>
-            <tr>
-              <td>🔒</td>
-              <td>Does not allow overwrites</td>
-              <td>Shows a red warning popup requiring explicit confirmation</td>
-            </tr>
-            <tr>
-              <td>🛠️</td>
-              <td>Staff discretion</td>
-              <td>Use your judgement for overwrites, no confirmation required</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="section-block">
-      <div class="section-header">
-        <i class="fas fa-info-circle"></i>
-        <h2 class="section-title">Contributor Information Display</h2>
-      </div>
-      <div class="section-content">
-        <p>The overwrite confirmation popup shows detailed contributor information:</p>
-        <ul>
-          <li><i class="fas fa-language"></i> <strong>Languages</strong>: All languages the contributor works with</li>
-          <li><i class="fas fa-sticky-note"></i> <strong>Notes</strong>: Special instructions or preferences for each language</li>
-          <li><i class="fas fa-link"></i> <strong>Links</strong>: Access to contributor's Musixmatch profile and Slack</li>
-          <li><i class="fas fa-shield-alt"></i> <strong>Permission Status</strong>: A visual indication of overwrite permission</li>
-        </ul>
-        <p>The information is automatically loaded when you open a track and is kept up to date as you navigate between tracks.</p>
-      </div>
-    </div>
-  </div>
+      <section id="help">
+        <h2>Troubleshooting</h2>
+        <details>
+          <summary>The installer shows code or downloads a file</summary>
+          <p>Check that Tampermonkey is enabled in the same browser profile. Review its <a href="https://www.tampermonkey.net/faq.php?ext=iikm&amp;q=Q209">userscript permissions</a>, then retry the <a href="#install">installation</a>. If no tab opens, check whether your browser blocked the installer popup.</p>
+        </details>
+        <details>
+          <summary>I can’t find the 👥 people button</summary>
+          <p>Check that <strong>Musixmatch-Contributor-Viewer</strong> is enabled in the Tampermonkey dashboard. Open a track in the studio editor and reload it. Public lyrics pages don’t run the viewer.</p>
+        </details>
+        <details>
+          <summary>The viewer asks me to open track info</summary>
+          <p>Open the studio’s track info tab for the current song, then try the 👥 people button again. If it happens on multiple tracks, report the issue below.</p>
+        </details>
+        <details>
+          <summary>The panel is empty or shows the wrong song</summary>
+          <p>Wait for the studio to finish loading, then reopen the panel. If the track still looks wrong, reload the editor after saving any work. Check contributor details before sending.</p>
+        </details>
+        <h3>Still stuck?</h3>
+        <p>Check <a href="./bugs">Known Bugs</a> or <a href="https://github.com/bryyce19/mxm-contribs/issues/new">report an issue</a>. Include your browser, script version, and what you did before the problem appeared. If asked for diagnostics, right-click the 👥 people button and select <strong>🟢 Enable Debug Mode</strong>. Choose <strong>🔴 Disable Debug Mode</strong> when finished.</p>
+      </section>
+    </article>
+  </main>
 
   <a href="index.html" class="back-button">
     <i class="fas fa-arrow-left"></i>
@@ -729,30 +470,29 @@
   </div>
 
   <script>
-    // Menu functionality
-    const menuTrigger = document.getElementById('menuTrigger');
-    const menuPopup = document.getElementById('menuPopup');
-    const menuBackdrop = document.getElementById('menuBackdrop');
+    const topics = document.querySelectorAll('.topics a');
+    const sections = document.querySelectorAll('article section');
 
-    menuTrigger.addEventListener('click', (e) => {
-      e.preventDefault();
-      menuPopup.classList.toggle('active');
-      menuBackdrop.classList.toggle('active');
-    });
-
-    // Close menu when clicking outside
-    document.addEventListener('click', (e) => {
-      if (!menuTrigger.contains(e.target) && !menuPopup.contains(e.target)) {
-        menuPopup.classList.remove('active');
-        menuBackdrop.classList.remove('active');
+    function highlightTopic() {
+      let current = sections[0];
+      for (const section of sections) {
+        if (section.getBoundingClientRect().top <= 100) current = section;
       }
-    });
+      if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2) {
+        current = sections[sections.length - 1];
+      }
+      for (const link of topics) {
+        if (link.hash === '#' + current.id) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      }
+    }
 
-    // Close menu when clicking backdrop
-    menuBackdrop.addEventListener('click', () => {
-      menuPopup.classList.remove('active');
-      menuBackdrop.classList.remove('active');
-    });
+    highlightTopic();
+    window.addEventListener('scroll', highlightTopic, { passive: true });
+    window.addEventListener('resize', highlightTopic);
+    window.addEventListener('hashchange', highlightTopic);
+    window.addEventListener('load', highlightTopic);
+
   </script>
 </body>
 </html>

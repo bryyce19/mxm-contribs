@@ -1,0 +1,116 @@
+/* Shared layout for the homepage and reference pages. */
+html {
+  scrollbar-gutter: stable;
+}
+
+body {
+  margin: 0;
+  padding: 48px clamp(18px, 4vw, 48px) 40px;
+  background: #f9f9f9;
+  color: #303030;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  text-align: center;
+}
+
+.header {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  max-width: 1200px;
+  margin: 0 auto 34px;
+}
+
+.header > a { justify-self: start; }
+
+.menu-trigger {
+  background: transparent;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+
+.quick-links {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.quick-links a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 15px;
+  font-weight: 500;
+  text-decoration: none;
+  color: #333;
+}
+
+.quick-links a:hover, .quick-links a[aria-current] { color: #b83c19; }
+
+.quick-links::after {
+  content: "";
+  height: 18px;
+  width: 1px;
+  background: #d6d6d6;
+  margin-right: 6px;
+}
+
+@media (min-width: 601px) {
+  .header .mobile-release { display: none; }
+}
+
+.header .menu-popup { max-height: 80dvh; overflow-y: auto; }
+.header .menu-item[aria-current] { color: #b83c19; background: #fff0eb; }
+.menu-popup:not(.active) { visibility: hidden; }
+
+.header img {
+  display: block;
+  width: auto;
+  height: 50px;
+}
+
+.header-links {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.header-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  font-size: 20px;
+  color: #333;
+  text-decoration: none;
+  border-radius: 8px;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.header-link:hover {
+  color: #ff5228;
+  background: rgba(255, 82, 40, 0.1);
+}
+
+h1 {
+  margin: 0 0 18px;
+  font-size: 32px;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  text-align: center;
+  color: #303030;
+}
+
+@media (max-width: 600px) {
+  .quick-links { gap: 14px; }
+  .quick-links a[href="./changelog"] { display: none; }
+  .quick-links::after { margin-right: 0; }
+  .header { margin-bottom: 24px; }
+  .header img { height: 40px; }
+  .header-links { gap: 2px; }
+  .header-link { font-size: 18px; }
+  h1 { font-size: 28px; }
+}

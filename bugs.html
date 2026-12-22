@@ -36,14 +36,9 @@
   }
   </script>
   <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="./site-header.css">
+  <script src="./site-header.js" defer></script>
   <style>
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background: #f9f9f9;
-      text-align: center;
-      padding: 40px;
-    }
-
     /* Highlighted text selection color */
     ::selection {
       background: rgba(255, 82, 40, 0.18);
@@ -53,51 +48,6 @@
     ::-moz-selection {
       background: rgba(255, 82, 40, 0.18);
       color: #222;
-    }
-
-    .header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 30px;
-      padding: 0;
-      width: 100%;
-      max-width: 1200px;
-      margin-left: auto;
-      margin-right: auto;
-    }
-
-    .header img {
-      max-height: 50px;
-      max-width: 200px;
-      width: auto;
-      height: auto;
-    }
-
-    .header-links {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-shrink: 0;
-    }
-
-    .header-link {
-      font-size: 20px;
-      color: #333;
-      text-decoration: none;
-      cursor: pointer;
-      transition: all 0.2s ease;
-      width: 36px;
-      height: 36px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 8px;
-    }
-
-    .header-link:hover {
-      color: #FF5228;
-      background: rgba(255, 82, 40, 0.1);
     }
 
     /* Three-dot menu styles */
@@ -158,110 +108,97 @@
       margin: 8px 0;
     }
 
-    .menu-trigger {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 36px;
-      height: 36px;
-      border-radius: 8px;
-      transition: all 0.2s ease;
-    }
-
-    .menu-trigger:hover {
-      background: rgba(255, 82, 40, 0.1);
-    }
-
-    h1 {
-      color: #333;
-      margin-bottom: 40px;
-    }
-
-    .bugs-container {
-      max-width: 800px;
+    main {
+      max-width: 680px;
       margin: 0 auto;
       text-align: left;
+      color: #303030;
     }
 
-    .bug-block {
-      background: white;
-      border-radius: 12px;
-      padding: 25px;
-      margin-bottom: 20px;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
-      border: 1px solid #eee;
-      transition: transform 0.2s ease;
-    }
-
-    .bug-block:hover {
-      transform: translateY(-2px);
-    }
-
-    .bug-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 15px;
-      padding-bottom: 15px;
-      border-bottom: 1px solid #eee;
-    }
-
-    .bug-title {
-      font-size: 18px;
-      font-weight: 600;
-      color: #333;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .bug-status {
-      padding: 4px 12px;
-      border-radius: 12px;
-      font-size: 12px;
-      font-weight: 500;
-    }
-
-    .status-open {
-      background: #ffe5e0;
-      color: #d52a00;
-    }
-
-    .status-in-progress {
-      background: #fff3e0;
-      color: #e65100;
-    }
-
-    .status-fixed {
-      background: #e9f8ee;
-      color: #2b7b47;
-    }
-
-    .bug-content {
-      color: #444;
-      line-height: 1.6;
-    }
-
-    .bug-description {
-      margin-bottom: 15px;
-    }
-
-    .bug-meta {
-      display: flex;
-      gap: 20px;
-      font-size: 13px;
-      color: #666;
-    }
-
-    .bug-meta-item {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .bug-meta-item i {
-      width: 14px;
+    main header {
       text-align: center;
+    }
+
+    h2 {
+      font-size: 21px;
+      margin: 36px 0 10px;
+    }
+
+    .status {
+      color: #287444;
+    }
+
+    .status i {
+      margin-right: 4px;
+    }
+
+    main p {
+      color: #595959;
+      line-height: 1.55;
+      margin: 8px 0 0;
+    }
+
+    main a {
+      color: #b73b18;
+      text-underline-offset: 3px;
+    }
+
+    details {
+      --text-inset: 28px;
+      border-top: 1px solid #ddd;
+      scroll-margin-top: 24px;
+    }
+
+    summary {
+      position: relative;
+      list-style: none;
+      padding: 17px 0 17px var(--text-inset);
+      cursor: pointer;
+      font-weight: 600;
+      line-height: 1.45;
+    }
+
+    summary::-webkit-details-marker {
+      display: none;
+    }
+
+    summary::before {
+      content: "";
+      position: absolute;
+      left: 4px;
+      top: calc(17px + 0.725em);
+      width: 7px;
+      height: 7px;
+      border: solid #727272;
+      border-width: 0 1.5px 1.5px 0;
+      transform: translateY(-50%) rotate(-45deg);
+    }
+
+    details[open] summary::before {
+      transform: translateY(-50%) rotate(45deg);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      summary::before {
+        transition: transform 180ms ease-out;
+      }
+    }
+
+    summary:hover {
+      color: #b73b18;
+    }
+
+    .fix-info {
+      margin: -5px 0 20px var(--text-inset);
+      font-size: 15px;
+    }
+
+    .fix-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px 18px;
+      font-size: 13px;
+      color: #646464;
     }
 
     .back-button {
@@ -284,38 +221,6 @@
     }
 
     @media screen and (max-width: 480px) {
-      .header {
-        margin-bottom: 20px;
-      }
-
-      .header img {
-        max-height: 40px;
-        max-width: 150px;
-      }
-
-      .header-links {
-        gap: 8px;
-      }
-
-      .header-link {
-        width: 32px;
-        height: 32px;
-        font-size: 18px;
-      }
-
-      .bug-block {
-        padding: 20px;
-      }
-
-      .bug-title {
-        font-size: 16px;
-      }
-
-      .bug-meta {
-        flex-direction: column;
-        gap: 10px;
-      }
-
       .menu-popup {
         position: fixed;
         top: auto;
@@ -380,315 +285,131 @@
 
 <body>
   <div class="header">
-    <a href="index.html"><img src="./img/finallogo.png" alt="Musixmatch Contributor Viewer Logo"></a>
+    <a href="./" aria-label="Contributor Viewer home"><img src="./img/finallogo.png" alt=""></a>
     <div class="header-links">
+      <nav class="quick-links" aria-label="Resources">
+        <a href="./guide">Guide</a>
+        <a href="./changelog">Changelog</a>
+      </nav>
       <a href="https://github.com/bryyce19/mxm-contribs" target="_blank" title="GitHub" class="header-link"><i
           class="fab fa-github"></i></a>
       <a href="https://lyricscurators.slack.com/team/U07AV1BPT5J" target="_blank" title="Slack" class="header-link"><i
           class="fab fa-slack"></i></a>
       <div class="menu-container">
-        <a class="header-link menu-trigger" href="#" id="menuTrigger" title="More options"><i
-            class="fas fa-ellipsis-v"></i></a>
-        <div class="menu-popup" id="menuPopup">
-          <a href="./changelog" class="menu-item">
-            <i class="fas fa-history"></i> Changelog
-          </a>
-          <div class="menu-divider"></div>
-          <a href="./guide" class="menu-item">
-            <i class="fas fa-book"></i> Documentation
-          </a>
+        <button type="button" class="header-link menu-trigger" id="menuTrigger" aria-expanded="false"
+          aria-controls="menuPopup" aria-label="More options" title="More options">
+          <i class="fas fa-ellipsis-v" aria-hidden="true"></i>
+        </button>
+        <nav class="menu-popup" id="menuPopup" aria-label="Main">
+          <a href="./changelog" class="menu-item mobile-release"><i class="fas fa-history" aria-hidden="true"></i>Changelog</a>
+          <a href="./bugs" class="menu-item" aria-current="page"><i class="fas fa-bug" aria-hidden="true"></i>Known Bugs</a>
           <div class="menu-divider"></div>
           <a href="https://forms.gle/QQGULBDcCeSv9yuG6" target="_blank" class="menu-item">
             <i class="fas fa-lightbulb"></i> Request Feature
           </a>
-          <div class="menu-divider"></div>
           <a href="https://forms.gle/Ce4NLUxQb9oXs1RL7" target="_blank" class="menu-item">
             <i class="fas fa-key"></i> Change Permission
           </a>
-        </div>
+        </nav>
       </div>
     </div>
   </div>
 
   <div class="menu-backdrop" id="menuBackdrop"></div>
 
-  <h1>Known Bugs & Issues</h1>
+  <main>
+    <header>
+      <h1>Known bugs</h1>
+      <strong class="status"><i class="fas fa-check-circle" aria-hidden="true"></i> No open issues listed</strong>
+      <p>Found a bug? Report it on <a href="https://github.com/bryyce19/mxm-contribs/issues/new" target="_blank">GitHub</a>
+        or use the <a href="https://forms.gle/vuq3ynwFLZRJ2sur5" target="_blank">Google Form</a>.</p>
+    </header>
 
-  <div
-    style="max-width: 800px; margin: 0 auto 40px; text-align: center; color: #666; font-size: 15px; line-height: 1.5;">
-    <p>Don't see your issue listed here? Report it through our <a
-        href="https://github.com/bryyce19/mxm-contribs/issues/new" target="_blank"
-        style="color: #FF5228; text-decoration: none;">GitHub Issues</a> or the <a
-        href="https://forms.gle/vuq3ynwFLZRJ2sur5" target="_blank" style="color: #FF5228; text-decoration: none;">Google
-        Form</a>.</p>
-  </div>
+    <h2>Recent fixes</h2>
+    <details id="overwrite-sidebar-beta" open>
+      <summary>Overwrite information sidebar floating/flashing in new studio</summary>
+      <div class="fix-info">
+        <div class="fix-meta">
+          <span>Version: 5.5.5</span>
+          <span>Fixed: May 20, 2026</span>
+          <span>Reported: February 2026</span>
+        </div>
+        <p>The contributor card now fully supports the new studio. We have resolved the UI float bugs and visibility issues that occurred when the Assistant menu was minimized or when switching between the transcription and sync editors.</p>
+      </div>
+    </details>
 
-  <div class="bugs-container">
-    <h2 style="text-align: left; margin: 30px 0 20px; color: #e65100; font-size: 20px;">
-      <i class="fas fa-clock"></i> In Progress
-    </h2>
+    <details>
+      <summary>Unable to scroll when dialogs are open</summary>
+      <div class="fix-info">
+        <div class="fix-meta">
+          <span>Version: 5.0.1</span>
+          <span>Fixed: June 19, 2025</span>
+          <span>Reported: May 30, 2025</span>
+        </div>
+        <p>When certain dialogs (like the track info dialog) were open, the page became unscrollable and you could not scroll the contributors list. This has been fixed: the contributors panel is now always scrollable, even when a native popup is open.</p>
+      </div>
+    </details>
 
-    <div class="bug-block" style="text-align: center; padding: 40px 20px;">
-      <i class="fas fa-check-circle" style="font-size: 48px; color: #2b7b47; margin-bottom: 20px;"></i>
-      <h3 style="color: #2b7b47; margin: 0 0 15px 0;">All Good!</h3>
-      <p style="color: #666; margin: 0 0 20px 0;">There are currently no in-progress issues with the script. If you see
-        one, report it!</p>
-      <p style="color: #888; font-size: 13px; margin: 0;">Last checked: Just now</p>
-    </div>
+    <details>
+      <summary>Overwrite popup doesn't support languages outside of English</summary>
+      <div class="fix-info">
+        <div class="fix-meta">
+          <span>Version: 5.0.0</span>
+          <span>Fixed: June 15, 2025</span>
+          <span>Reported: June 10, 2025</span>
+        </div>
+        <p>The overwrite warning popup now fully supports all languages in the Musixmatch studio. Previously, the popup would not appear when the studio was set to languages other than English.</p>
+      </div>
+    </details>
 
-    <h2 style="text-align: left; margin: 30px 0 20px; color: #d52a00; font-size: 20px;">
-      <i class="fas fa-exclamation-triangle"></i> Known Issues
-    </h2>
+    <details>
+      <summary>Contributor data not loading on very large tracks</summary>
+      <div class="fix-info">
+        <div class="fix-meta">
+          <span>Version: 5.0.0</span>
+          <span>Fixed: June 15, 2025</span>
+          <span>Reported: June 2, 2025</span>
+        </div>
+        <p>Implemented lazy loading for contributor data, resolving issues with tracks containing 50+ contributors. The data now loads progressively, ensuring all contributor information is displayed correctly regardless of the number of contributors.</p>
+      </div>
+    </details>
 
-    <div class="bug-block" style="text-align: center; padding: 40px 20px;">
-      <i class="fas fa-check-circle" style="font-size: 48px; color: #2b7b47; margin-bottom: 20px;"></i>
-      <h3 style="color: #2b7b47; margin: 0 0 15px 0;">All Good!</h3>
-      <p style="color: #666; margin: 0 0 20px 0;">There are currently no in-progress issues with the script. If you see
-        one, report it!</p>
-      <p style="color: #888; font-size: 13px; margin: 0;">Last checked: Just now</p>
-    </div>
+    <details>
+      <summary>Theme toggle not persisting between sessions</summary>
+      <div class="fix-info">
+        <div class="fix-meta">
+          <span>Version: 5.0.0</span>
+          <span>Fixed: June 15, 2025</span>
+          <span>Reported: N/A</span>
+        </div>
+        <p>Added local storage support for theme preferences. Your dark/light theme choice is now saved and automatically applied when you return to the studio.</p>
+      </div>
+    </details>
 
-    <!--
-    SAMPLE 
-    <div class="bug-block">
-      <div class="bug-header">
-        <div class="bug-title">
-          <i class="fas fa-exclamation-circle"></i>
-          No known issues at this time
+    <details>
+      <summary>Loading state gets stuck</summary>
+      <div class="fix-info">
+        <div class="fix-meta">
+          <span>Version: 4.0.0</span>
+          <span>Fixed: June 9, 2025</span>
+          <span>Reported: June 2, 2025</span>
         </div>
-        <span class="bug-status status-open">None</span>
+        <p>The loading state may get stuck if the button is clicked before the contributor data is fully loaded. This has been fixed by implementing proper loading state management.</p>
       </div>
-      <div class="bug-content">
-        <div class="bug-description">
-          All reported issues have been resolved. If you encounter any problems, please report them through GitHub or Slack.
-        </div>
-        <div class="bug-meta">
-          <div class="bug-meta-item">
-            <i class="fas fa-calendar"></i>
-            Last Updated: June 15, 2025
-          </div>
-        </div>
-      </div>
-    </div>
-  -->
+    </details>
 
-    <h2 style="text-align: left; margin: 30px 0 20px; color: #2b7b47; font-size: 20px;">
-      <i class="fas fa-check-circle"></i> Fixed
-    </h2>
-
-    <div class="bug-block" id="overwrite-sidebar-beta">
-      <div class="bug-header">
-        <div class="bug-title">
-          <i class="fas fa-exclamation-circle"></i>
-          Overwrite information sidebar floating/flashing in new studio
+    <details>
+      <summary>Button not appearing on first song load</summary>
+      <div class="fix-info">
+        <div class="fix-meta">
+          <span>Version: 2.0.0</span>
+          <span>Fixed: May 25, 2025</span>
+          <span>Reported: May 22, 2025</span>
         </div>
-        <span class="bug-status status-fixed">Fixed</span>
+        <p>The contributor button may not appear when first loading a song after activating the script. This is a one-time issue that resolves itself when navigating to another song.</p>
       </div>
-      <div class="bug-content">
-        <div class="bug-description">
-          The contributor card now fully supports the new studio. We have resolved the UI float bugs and visibility
-          issues that occurred when the Assistant menu was minimized or when switching between the transcription and
-          sync editors.
-        </div>
-        <div class="bug-meta">
-          <div class="bug-meta-item">
-            <i class="fas fa-calendar"></i>
-            Reported: February 2026
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-check-circle"></i>
-            Fixed: May 20, 2026
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-tag"></i>
-            Version: 5.5.5
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="bug-block">
-      <div class="bug-header">
-        <div class="bug-title">
-          <i class="fas fa-exclamation-circle"></i>
-          Overwrite popup doesn't support languages outside of English
-        </div>
-        <span class="bug-status status-fixed">Fixed</span>
-      </div>
-      <div class="bug-content">
-        <div class="bug-description">
-          The overwrite warning popup now fully supports all languages in Musixmatch Studio. Previously, the popup would
-          not appear when the studio was set to languages other than English.
-        </div>
-        <div class="bug-meta">
-          <div class="bug-meta-item">
-            <i class="fas fa-calendar"></i>
-            Reported: June 10, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-check-circle"></i>
-            Fixed: June 15, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-tag"></i>
-            Version: 5.0.0
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="bug-block">
-      <div class="bug-header">
-        <div class="bug-title">
-          <i class="fas fa-exclamation-circle"></i>
-          Contributor data not loading on very large tracks
-        </div>
-        <span class="bug-status status-fixed">Fixed</span>
-      </div>
-      <div class="bug-content">
-        <div class="bug-description">
-          Implemented lazy loading for contributor data, resolving issues with tracks containing 50+ contributors. The
-          data now loads progressively, ensuring all contributor information is displayed correctly regardless of the
-          number of contributors.
-        </div>
-        <div class="bug-meta">
-          <div class="bug-meta-item">
-            <i class="fas fa-calendar"></i>
-            Reported: June 2, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-check-circle"></i>
-            Fixed: June 15, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-tag"></i>
-            Version: 5.0.0
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="bug-block">
-      <div class="bug-header">
-        <div class="bug-title">
-          <i class="fas fa-exclamation-circle"></i>
-          Theme toggle not persisting between sessions
-        </div>
-        <span class="bug-status status-fixed">Fixed</span>
-      </div>
-      <div class="bug-content">
-        <div class="bug-description">
-          Added local storage support for theme preferences. Your dark/light theme choice is now saved and automatically
-          applied when you return to the studio.
-        </div>
-        <div class="bug-meta">
-          <div class="bug-meta-item">
-            <i class="fas fa-calendar"></i>
-            Reported: N/A
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-check-circle"></i>
-            Fixed: June 15, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-tag"></i>
-            Version: 5.0.0
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="bug-block">
-      <div class="bug-header">
-        <div class="bug-title">
-          <i class="fas fa-exclamation-circle"></i>
-          Button not appearing on first song load
-        </div>
-        <span class="bug-status status-fixed">Fixed</span>
-      </div>
-      <div class="bug-content">
-        <div class="bug-description">
-          The contributor button may not appear when first loading a song after activating the script. This is a
-          one-time issue that resolves itself when navigating to another song.
-        </div>
-        <div class="bug-meta">
-          <div class="bug-meta-item">
-            <i class="fas fa-calendar"></i>
-            Reported: May 22, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-check-circle"></i>
-            Fixed: May 25, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-tag"></i>
-            Version: 2.0.0
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="bug-block">
-      <div class="bug-header">
-        <div class="bug-title">
-          <i class="fas fa-exclamation-circle"></i>
-          Loading state gets stuck
-        </div>
-        <span class="bug-status status-fixed">Fixed</span>
-      </div>
-      <div class="bug-content">
-        <div class="bug-description">
-          The loading state may get stuck if the button is clicked before the contributor data is fully loaded. This has
-          been fixed by implementing proper loading state management.
-        </div>
-        <div class="bug-meta">
-          <div class="bug-meta-item">
-            <i class="fas fa-calendar"></i>
-            Reported: June 2, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-check-circle"></i>
-            Fixed: June 9, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-tag"></i>
-            Version: 4.0.0
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="bug-block">
-      <div class="bug-header">
-        <div class="bug-title">
-          <i class="fas fa-exclamation-circle"></i>
-          Unable to scroll when dialogs are open
-        </div>
-        <span class="bug-status status-fixed">Fixed</span>
-      </div>
-      <div class="bug-content">
-        <div class="bug-description">
-          When certain dialogs (like the track info dialog) were open, the page became unscrollable and you could not
-          scroll the contributors list. This has been fixed: the contributors panel is now always scrollable, even when
-          a native popup is open.
-        </div>
-        <div class="bug-meta">
-          <div class="bug-meta-item">
-            <i class="fas fa-calendar"></i>
-            Reported: May 30, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-check-circle"></i>
-            Fixed: June 19, 2025
-          </div>
-          <div class="bug-meta-item">
-            <i class="fas fa-tag"></i>
-            Version: 5.0.1
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
+    </details>
+  </main>
 
   <a href="index.html" class="back-button">
     <i class="fas fa-arrow-left"></i>
@@ -699,32 +420,6 @@
     <p>This script is not endorsed by or affiliated with Musixmatch</p>
   </div>
 
-  <script>
-    // Menu functionality
-    const menuTrigger = document.getElementById('menuTrigger');
-    const menuPopup = document.getElementById('menuPopup');
-    const menuBackdrop = document.getElementById('menuBackdrop');
-
-    menuTrigger.addEventListener('click', (e) => {
-      e.preventDefault();
-      menuPopup.classList.toggle('active');
-      menuBackdrop.classList.toggle('active');
-    });
-
-    // Close menu when clicking outside
-    document.addEventListener('click', (e) => {
-      if (!menuTrigger.contains(e.target) && !menuPopup.contains(e.target)) {
-        menuPopup.classList.remove('active');
-        menuBackdrop.classList.remove('active');
-      }
-    });
-
-    // Close menu when clicking backdrop
-    menuBackdrop.addEventListener('click', () => {
-      menuPopup.classList.remove('active');
-      menuBackdrop.classList.remove('active');
-    });
-  </script>
 </body>
 
 </html>

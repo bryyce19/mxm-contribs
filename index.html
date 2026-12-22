@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Musixmatch Contributor Viewer</title>
-  <meta name="description" content="Unofficial script to enhance Musixmatch Studio with contributor tools, filters, and more.">
+  <meta name="description" content="Unofficial script to enhance the Musixmatch studio with contributor tools, filters, and more.">
 
   <!-- Canonical URL -->
   <link rel="canonical" href="https://bryyce19.github.io/mxm-contribs/" />
@@ -14,7 +14,7 @@
   <meta property="og:site_name" content="Musixmatch Contributor Viewer">
   <meta property="og:title" content="Musixmatch Contributor Viewer">
   <meta property="og:description"
-    content="Unofficial script to enhance Musixmatch Studio with contributor tools, filters, and more.">
+    content="Unofficial script to enhance the Musixmatch studio with contributor tools, filters, and more.">
   <meta property="og:image" content="https://bryyce19.github.io/mxm-contribs/img/splashfinalv5.png">
   <meta property="og:url" content="https://bryyce19.github.io/mxm-contribs/">
   <meta property="og:type" content="website">
@@ -22,7 +22,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Musixmatch Contributor Viewer">
   <meta name="twitter:description"
-    content="Enhance Musixmatch Studio with contributor filters, permissions, and extras.">
+    content="Enhance the Musixmatch studio with contributor filters, permissions, and extras.">
   <meta name="twitter:image" content="https://bryyce19.github.io/mxm-contribs/img/splashfinalv5.png">
   <meta name="theme-color" content="#FF5228">
 
@@ -49,14 +49,9 @@
         j = d.createElement(s), dl = l != 'dataLayer' ? '&l=' + l : ''; j.async = true; j.src =
           'https://www.googletagmanager.com/gtm.js?id=' + i + dl; f.parentNode.insertBefore(j, f);
     })(window, document, 'script', 'dataLayer', 'GTM-W3H6Q2W4');</script>
+  <link rel="stylesheet" href="./site-header.css">
+  <script src="./site-header.js" defer></script>
   <style>
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background: #f9f9f9;
-      text-align: center;
-      padding: 40px;
-    }
-
     /* Highlighted text selection color */
     ::selection {
       background: rgba(255, 82, 40, 0.18);
@@ -66,55 +61,6 @@
     ::-moz-selection {
       background: rgba(255, 82, 40, 0.18);
       color: #222;
-    }
-
-    .header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 30px;
-      padding: 0;
-      width: 100%;
-      max-width: 1200px;
-      margin-left: auto;
-      margin-right: auto;
-    }
-
-    .header img {
-      max-height: 50px;
-      max-width: 200px;
-      width: auto;
-      height: auto;
-    }
-
-    .header-links {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-shrink: 0;
-    }
-
-    .header-link {
-      font-size: 20px;
-      color: #333;
-      text-decoration: none;
-      cursor: pointer;
-      transition: all 0.2s ease;
-      width: 36px;
-      height: 36px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 8px;
-    }
-
-    .header-link:hover {
-      color: #FF5228;
-      background: rgba(255, 82, 40, 0.1);
-    }
-
-    h1 {
-      color: #333;
     }
 
     p {
@@ -181,17 +127,9 @@
       display: none;
     }
 
-    body.banner-visible {
-      padding-top: 36px;
-    }
-
     @media screen and (max-width: 768px) {
-      body.banner-visible {
-        padding-top: 64px;
-      }
-
       .top-banner {
-        padding: 10px 40px 10px 12px;
+        padding: 5px 40px 5px 12px;
       }
     }
 
@@ -229,165 +167,101 @@
     }
 
     #modalOverlay {
-      position: fixed;
-      top: 0;
-      left: 0;
-      width: 100vw;
-      height: 100vh;
-      background: rgba(0, 0, 0, 0.7);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      z-index: 10000;
-      animation: fadeIn 0.3s ease-in-out;
-    }
-
-    @keyframes fadeIn {
-      from {
-        opacity: 0;
-      }
-
-      to {
-        opacity: 1;
-      }
-    }
-
-    #modalContent {
-      background: white;
-      border-radius: 14px;
-      max-width: 480px;
-      width: 90%;
-      padding: 30px;
+      box-sizing: border-box;
+      width: min(440px, calc(100% - 32px));
+      max-height: 90dvh;
+      padding: clamp(20px, 5vw, 30px);
+      border: 0;
+      border-radius: 16px;
+      box-shadow: 0 16px 60px #0002;
       text-align: left;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
-      position: relative;
-      animation: slideUp 0.3s ease-in-out;
+      color: #303030;
     }
 
-    @keyframes slideUp {
-      from {
-        transform: translateY(50px);
-        opacity: 0;
-      }
-
-      to {
-        transform: translateY(0);
-        opacity: 1;
-      }
+    #modalOverlay::backdrop { background: rgba(20, 20, 20, 0.48); }
+    #installConfetti {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
     }
 
-    #modalContent h2 {
-      margin-top: 0;
-      color: #FF5228;
+    @media (prefers-reduced-motion: no-preference) {
+      #modalOverlay[open] { animation: installSlide 0.3s ease-in-out; }
+      #modalOverlay[open]::backdrop { animation: installFade 0.3s ease-in-out; }
     }
 
-    #modalContent p {
-      margin-bottom: 1em;
-      color: #444;
-      font-size: 15px;
-      line-height: 1.5;
+    @keyframes installSlide {
+      from { top: 100px; opacity: 0; }
+      to { top: 0; opacity: 1; }
     }
 
-    #modalContent a {
-      color: #FF5228;
-      text-decoration: none;
+    @keyframes installFade {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    body:has(#modalOverlay[open]) { overflow: hidden; }
+
+    #modalTitle {
+      margin: 0 28px 14px 0;
+      font-size: 23px;
+      letter-spacing: -0.025em;
+    }
+
+    #modalDesc {
+      margin: 0 0 22px;
+      font-size: 16px;
+      line-height: 1.55;
+      color: #505050;
     }
 
     #modalClose {
       position: absolute;
-      top: 12px;
-      right: 15px;
-      font-size: 22px;
-      color: #999;
+      top: 10px;
+      right: 10px;
+      width: 44px;
+      height: 44px;
+      background: transparent;
+      border: none;
+      border-radius: 50%;
+      font-size: 24px;
+      color: #666;
       cursor: pointer;
     }
 
-    #modalClose:hover {
-      color: #555;
-    }
-
-    .alert,
-    .success {
-      padding: 12px;
-      border-radius: 8px;
-      margin-bottom: 1em;
-      font-weight: 500;
-    }
-
-    .alert {
-      background-color: #ffe5e0;
-      border-left: 6px solid #FF5228;
-      color: #d52a00;
-    }
-
-    .alert a {
-      color: #FF5228;
-    }
-
-    .success {
-      background-color: #e9f8ee;
-      border-left: 6px solid #28a745;
-      color: #2b7b47;
-    }
-
-    .success i {
-      margin-right: 6px;
-    }
+    #modalClose:hover { background: #f5f5f5; }
 
     #continueBtn {
-      background-color: #FF5228;
-      color: white;
-      border: none;
-      padding: 12px 24px;
-      border-radius: 6px;
-      font-size: 16px;
-      cursor: pointer;
+      box-sizing: border-box;
       width: 100%;
       text-align: center;
-      transition: background-color 0.3s ease, transform 0.2s ease;
     }
 
-    #continueBtn:hover {
-      background-color: #f86f4e;
-      transform: scale(1.05);
-    }
+    #continueBtn.opened { background-color: #237447; }
+    #continueBtn.opened:hover { background-color: #195d37; }
 
-    .footer-buttons {
+    .install-links {
       display: flex;
-      justify-content: space-between;
-      margin-top: 25px;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0 18px;
+      margin-top: 12px;
+      font-size: 14px;
     }
 
-    .footer-buttons a {
-      background: #e0e0e0;
-      color: #333 !important;
-      border-radius: 6px;
-      padding: 10px 16px;
-      text-decoration: none;
-      display: flex;
-      align-items: center;
-      transition: background-color 0.3s;
+    .install-links a { color: #555; padding: 12px 0; }
+    @media (max-width: 420px) {
+      .install-links {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        text-align: center;
+      }
     }
-
-    .footer-buttons a:hover {
-      background-color: #ccc;
-    }
-
-    .footer-buttons i {
-      margin-right: 6px;
-    }
-
-    #completed {
-      display: none;
-      margin-top: 20px;
-      color: #28a745;
-      font-size: 16px;
-      font-weight: 600;
-    }
-
-    #completed i {
-      margin-right: 6px;
-    }
+    .install-links a:hover { color: #b73b18; }
+    #modalDesc a { color: #b73b18; font-weight: 600; }
+    #modalOverlay a:not(.button) { text-underline-offset: 3px; }
 
     .alt-options {
       max-width: 500px;
@@ -554,41 +428,8 @@
       margin: 8px 0;
     }
 
-    .menu-trigger {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 36px;
-      height: 36px;
-      border-radius: 8px;
-      transition: all 0.2s ease;
-    }
-
-    .menu-trigger:hover {
-      background: rgba(255, 82, 40, 0.1);
-    }
-
     /* Mobile  Styles */
     @media screen and (max-width: 480px) {
-      .header {
-        margin-bottom: 20px;
-      }
-
-      .header img {
-        max-height: 40px;
-        max-width: 150px;
-      }
-
-      .header-links {
-        gap: 8px;
-      }
-
-      .header-link {
-        width: 32px;
-        height: 32px;
-        font-size: 18px;
-      }
-
       .menu-popup {
         position: fixed;
         top: auto;
@@ -823,43 +664,38 @@
       style="display:none;visibility:hidden"></iframe></noscript>
 
   <div class="top-banner" id="topBanner">
-    <span class="top-banner-text">Version 5.5.5 is now available and fixes issues with the contributor card in the new
-      studio. <a href="./bugs#overwrite-sidebar-beta">Learn more</a></span>
+    <span class="top-banner-text">Version 5.5.5 fixes the contributor card in the new studio. <a href="./bugs#overwrite-sidebar-beta">Learn more</a></span>
     <button type="button" class="top-banner-close" id="topBannerClose" title="Dismiss" aria-label="Dismiss banner"><i
         class="fas fa-times"></i></button>
   </div>
 
   <div class="header">
-    <img src="./img/finallogo.png" alt="Musixmatch Contributor Viewer Logo">
+    <a href="./" aria-label="Contributor Viewer home"><img src="./img/finallogo.png" alt=""></a>
     <div class="header-links">
+      <nav class="quick-links" aria-label="Resources">
+        <a href="./guide">Guide</a>
+        <a href="./changelog">Changelog</a>
+      </nav>
       <a href="https://github.com/bryyce19/mxm-contribs" target="_blank" title="GitHub" class="header-link"><i
           class="fab fa-github"></i></a>
       <a href="https://lyricscurators.slack.com/team/U07AV1BPT5J" target="_blank" title="Slack" class="header-link"><i
           class="fab fa-slack"></i></a>
       <div class="menu-container">
-        <a class="header-link menu-trigger" href="#" id="menuTrigger" title="More options"><i
-            class="fas fa-ellipsis-v"></i></a>
-        <div class="menu-popup" id="menuPopup">
-          <a href="./changelog" class="menu-item">
-            <i class="fas fa-history"></i> Changelog
-          </a>
-          <div class="menu-divider"></div>
-          <a href="./bugs" class="menu-item">
-            <i class="fas fa-bug"></i> Known Bugs
-          </a>
-          <div class="menu-divider"></div>
-          <a href="./guide" class="menu-item">
-            <i class="fas fa-book"></i> Documentation
-          </a>
+        <button type="button" class="header-link menu-trigger" id="menuTrigger" aria-expanded="false"
+          aria-controls="menuPopup" aria-label="More options" title="More options">
+          <i class="fas fa-ellipsis-v" aria-hidden="true"></i>
+        </button>
+        <nav class="menu-popup" id="menuPopup" aria-label="Main">
+          <a href="./changelog" class="menu-item mobile-release"><i class="fas fa-history" aria-hidden="true"></i>Changelog</a>
+          <a href="./bugs" class="menu-item"><i class="fas fa-bug" aria-hidden="true"></i>Known Bugs</a>
           <div class="menu-divider"></div>
           <a href="https://forms.gle/QQGULBDcCeSv9yuG6" target="_blank" class="menu-item">
             <i class="fas fa-lightbulb"></i> Request Feature
           </a>
-          <div class="menu-divider"></div>
           <a href="https://forms.gle/Ce4NLUxQb9oXs1RL7" target="_blank" class="menu-item">
             <i class="fas fa-key"></i> Change Permission
           </a>
-        </div>
+        </nav>
       </div>
     </div>
   </div>
@@ -867,7 +703,7 @@
   <div class="menu-backdrop" id="menuBackdrop"></div>
 
   <h1>Install the Musixmatch Contributor Viewer</h1>
-  <p>A script to streamline productivity in Musixmatch Studio with contributor tools, filters, overwrite warnings, and
+  <p>A script to streamline productivity in the Musixmatch studio with contributor tools, filters, overwrite warnings, and
     more.</p>
   <a class="button" id="installBtn" href="#"><i class="fas fa-download"></i> Install Script</a>
 
@@ -903,40 +739,22 @@
     <p>This script is not endorsed by or affiliated with Musixmatch • Made by a Specialist, for Specialists ❤️ </p>
   </div>
 
-  <div id="modalOverlay" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalDesc">
-    <div id="modalContent">
-      <div id="modalClose" aria-label="Close modal">&times;</div>
-      <h2 id="modalTitle">About the Contributor Viewer</h2>
-      <p id="modalDesc">
-        Made by a fellow Specialist, this unofficial contributor viewer adds filters, overwrite info, Slack links and
-        other tools directly into the studio to improve productivity within missions.
-      </p>
-
-      <div id="tmStatus" class="alert">
-        <i class="fas fa-exclamation-triangle"></i> You must have <strong>Tampermonkey</strong> installed! <a
-          href="https://www.tampermonkey.net/" target="_blank">Get it here</a>
-      </div>
-
-      <p>
-        <strong>Source Code:</strong> <a
-          href="https://github.com/bryyce19/mxm-contribs/blob/main/Musixmatch-Contributor-Viewer.user.js"
-          target="_blank"><i class="fab fa-github"></i> View on GitHub</a><br>
-        <strong>Usage Instructions:</strong> <a href="https://bryyce19.github.io/mxm-contribs/guide"
-          target="_blank"><i class="fas fa-book-open"></i> Read Docs</a>
-      </p>
-
-      <button id="continueBtn">Continue to Install</button>
-
-      <div id="completed">
-        <i class="fas fa-check-circle"></i> Successfully installed. You can close this page.
-      </div>
-
-      <div class="footer-buttons">
-        <a href="https://lyricscurators.slack.com/team/U07AV1BPT5J"><i class="fa-brands fa-slack"></i> Contact</a>
-        <a href="https://github.com/bryyce19" target="_blank"><i class="fab fa-github"></i> GitHub</a>
-      </div>
+  <dialog id="modalOverlay" aria-labelledby="modalTitle" aria-describedby="modalDesc">
+    <button type="button" id="modalClose" aria-label="Close">&times;</button>
+    <h2 id="modalTitle">Install the script</h2>
+    <p id="modalDesc">You’ll need <a href="https://www.tampermonkey.net/" target="_blank" rel="noopener">Tampermonkey</a>
+      in this browser. Once it’s enabled, continue and choose <strong>Install</strong> in the new tab.</p>
+    <a class="button" id="continueBtn" aria-live="polite" target="_blank" rel="noopener"
+      href="https://github.com/bryyce19/mxm-contribs/raw/refs/heads/main/Musixmatch-Contributor-Viewer.user.js">Continue to Install</a>
+    <div class="install-links">
+      <a href="./guide#install" target="_blank" rel="noopener">Setup guide</a>
+      <a href="https://github.com/bryyce19/mxm-contribs/blob/main/Musixmatch-Contributor-Viewer.user.js"
+        target="_blank" rel="noopener">Source code</a>
+      <a href="https://lyricscurators.slack.com/team/U07AV1BPT5J" target="_blank" rel="noopener">Contact</a>
+      <a href="https://github.com/bryyce19" target="_blank" rel="noopener">GitHub</a>
     </div>
-  </div>
+    <canvas id="installConfetti" aria-hidden="true"></canvas>
+  </dialog>
 
   <!--
   <div class="version-popup" id="versionPopup">
@@ -955,26 +773,41 @@
       const key = 'mxm-contribs-banner-closed';
       if (localStorage.getItem(key) === '1' && banner) {
         banner.classList.add('hidden');
-      } else if (banner) {
-        document.body.classList.add('banner-visible');
+
       }
       if (closeBtn && banner) {
         closeBtn.addEventListener('click', function () {
           banner.classList.add('hidden');
-          document.body.classList.remove('banner-visible');
           try { localStorage.setItem(key, '1'); } catch (e) { }
         });
       }
     })();
 
+    const celebrate = window.confetti?.create(document.getElementById('installConfetti'), { resize: true });
     const installBtn = document.getElementById('installBtn');
     const modalOverlay = document.getElementById('modalOverlay');
     const modalClose = document.getElementById('modalClose');
-    const continueBtn = document.getElementById('continueBtn');
-    const completed = document.getElementById('completed');
-    const tmStatus = document.getElementById('tmStatus');
     const versionPopup = document.getElementById('versionPopup');
     const closeVersionPopup = document.getElementById('closeVersionPopup');
+
+    const continueBtn = document.getElementById('continueBtn');
+    const initialLabel = continueBtn.textContent;
+    let waitingForReturn = false;
+
+    continueBtn.addEventListener('click', () => {
+      waitingForReturn = true;
+    });
+
+    function onInstallerReturn() {
+      if (!waitingForReturn || document.hidden || !modalOverlay.open) return;
+      waitingForReturn = false;
+      continueBtn.classList.add('opened');
+      continueBtn.textContent = 'Installer opened';
+      continueBtn.title = 'Open the installer again';
+    }
+
+    document.addEventListener('visibilitychange', onInstallerReturn);
+    window.addEventListener('focus', onInstallerReturn);
 
     installBtn.addEventListener('click', (event) => {
       event.preventDefault();
@@ -990,68 +823,35 @@
         .then(data => console.log('Logged:', data))
         .catch(err => console.error('Fetch error:', err));
 
-      confetti({
-        particleCount: 100,
-        spread: 70,
-        origin: { y: 0.6 },
-        colors: ['#FF5228', '#000000', '#FF7F50']
-      });
-      modalOverlay.style.display = 'flex';
-
-      if (typeof GM_info !== 'undefined') {
-        tmStatus.className = 'success';
-        tmStatus.innerHTML = '<i class="fas fa-check-circle"></i> Tampermonkey detected!';
-      } else {
-        tmStatus.className = 'alert';
-        tmStatus.innerHTML = '<i class="fas fa-exclamation-triangle"></i> You must have <strong>Tampermonkey</strong> installed! <a href="https://www.tampermonkey.net/" target="_blank">Get it here</a>';
+      modalOverlay.showModal();
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        celebrate?.({
+          particleCount: 100,
+          spread: 70,
+          origin: { y: 0.6 },
+          colors: ['#FF5228', '#000000', '#FF7F50']
+        });
       }
     });
 
-    modalClose.addEventListener('click', () => {
-      modalOverlay.style.display = 'none';
+    modalOverlay.addEventListener('close', () => {
+      celebrate?.reset();
+      waitingForReturn = false;
+      continueBtn.classList.remove('opened');
+      continueBtn.textContent = initialLabel;
+      continueBtn.removeAttribute('title');
     });
-
-    modalOverlay.addEventListener('click', (e) => {
-      if (e.target === modalOverlay) {
-        modalOverlay.style.display = 'none';
-      }
-    });
-
-    continueBtn.addEventListener('click', () => {
-      completed.style.display = 'block';
-      setTimeout(() => {
-        window.open("https://github.com/bryyce19/mxm-contribs/raw/refs/heads/main/Musixmatch-Contributor-Viewer.user.js", "_blank");
-      }, 100);
+    modalClose.addEventListener('click', () => modalOverlay.close());
+    modalOverlay.addEventListener('click', event => {
+      if (event.target !== modalOverlay) return;
+      const rect = modalOverlay.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right ||
+          event.clientY < rect.top || event.clientY > rect.bottom) modalOverlay.close();
     });
 
     // js 3d tilt on img
     const tiltCard = document.querySelector('.tilt-card');
     const tiltInner = tiltCard.querySelector('.tilt-inner');
-
-    // Menu functionality
-    const menuTrigger = document.getElementById('menuTrigger');
-    const menuPopup = document.getElementById('menuPopup');
-    const menuBackdrop = document.getElementById('menuBackdrop');
-
-    menuTrigger.addEventListener('click', (e) => {
-      e.preventDefault();
-      menuPopup.classList.toggle('active');
-      menuBackdrop.classList.toggle('active');
-    });
-
-    // Close menu when clicking outside
-    document.addEventListener('click', (e) => {
-      if (!menuTrigger.contains(e.target) && !menuPopup.contains(e.target)) {
-        menuPopup.classList.remove('active');
-        menuBackdrop.classList.remove('active');
-      }
-    });
-
-    // Close menu when clicking backdrop
-    menuBackdrop.addEventListener('click', () => {
-      menuPopup.classList.remove('active');
-      menuBackdrop.classList.remove('active');
-    });
 
     tiltCard.addEventListener('mousemove', e => {
       const { left, top, width, height } = tiltCard.getBoundingClientRect();
