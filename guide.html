@@ -11,14 +11,14 @@
   <meta property="og:site_name" content="Musixmatch Contributor Viewer">
   <meta property="og:title" content="Musixmatch Contributor Viewer - Documentation & Guide">
   <meta property="og:description" content="Install the viewer, check track history and understand overwrite permissions in the Musixmatch studio.">
-  <meta property="og:image" content="https://bryyce19.github.io/mxm-contribs/img/splashfinalv5.png">
+  <meta property="og:image" content="https://bryyce19.github.io/mxm-contribs/img/viewer-56.png">
   <meta property="og:url" content="https://bryyce19.github.io/mxm-contribs/guide">
   <meta property="og:type" content="website">
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Musixmatch Contributor Viewer - Documentation & Guide">
   <meta name="twitter:description" content="Install the viewer, check track history and understand overwrite permissions in the Musixmatch studio.">
-  <meta name="twitter:image" content="https://bryyce19.github.io/mxm-contribs/img/splashfinalv5.png">
+  <meta name="twitter:image" content="https://bryyce19.github.io/mxm-contribs/img/viewer-56.png">
   <meta name="theme-color" content="#FF5228">
   
   <!-- Favicon for Google Search -->
@@ -237,7 +237,10 @@
     }
 
     .install:hover { color: white; background-color: #f86f4e; transform: scale(1.05); }
-    figure { margin: 22px 0; }
+    figure { margin: 22px auto; max-width: 420px; }
+    .viewer-examples { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr)); gap: 20px; }
+    .viewer-examples figure { max-width: 360px; }
+    .assistant-example img { box-sizing: border-box; padding: 14px; background: #202020; }
     figure img { display: block; width: 100%; height: auto; border-radius: 10px; }
     figcaption { font-size: 14px; margin-top: 7px; color: #606060; }
     .roles { display: flex; gap: 12px 20px; flex-wrap: wrap; padding: 0; list-style: none; }
@@ -385,6 +388,16 @@
         <p>Select the 👥 people button labeled <strong>View Contributors</strong>. The <strong>Most recent</strong> entry shows the latest dated activity reported by Musixmatch. You can also check the contributor card in the studio’s Assistant panel.</p>
         <p>Musixmatch can record several events for one edit. The viewer combines consecutive events from the same display name and role within 30 seconds of the newest event. Labels such as <strong>Lyrics</strong> and <strong>Structure</strong> describe the activity Musixmatch reported. <strong>Contribution</strong> means the type is unclear.</p>
         <p>Earlier edits are grouped by month. Choose <strong>Load More</strong> for older entries. Select the magnifying glass to search by name, show only Specialists, or select Unique to see the latest entry per name. The refresh arrow in the panel header reloads history and permissions. Press Escape to return to the full list. When a name has a chevron, expand it to see language preferences, notes and any profile or Slack links.</p>
+        <div class="viewer-examples">
+          <figure>
+            <a href="./img/history-56.png" target="_blank" rel="noopener"><img src="./img/history-56.png" alt="Contributor history with the search field and Specialists and Unique filters open" loading="lazy"></a>
+            <figcaption>Use Specialists and Unique together to see each specialist’s latest entry.</figcaption>
+          </figure>
+          <figure class="assistant-example">
+            <a href="./img/assistant-56.png" target="_blank" rel="noopener"><img src="./img/assistant-56.png" alt="Assistant card showing Maya Chen’s English preference, note and contact links" loading="lazy"></a>
+            <figcaption>In Assistant, read the latest contributor’s note and open their profile or Slack directly.</figcaption>
+          </figure>
+        </div>
         <h3>Role badges</h3>
         <ul class="roles">
           <li><img src="./img/spec1.png" alt="">Specialist</li>
@@ -413,8 +426,8 @@
           <dd>You may see <strong>No info</strong> or <strong>No data</strong>. The viewer couldn’t confirm a preference. Check with the contributor if you’re unsure.</dd>
         </dl>
         <figure>
-          <a href="./img/splashfinalv5.png" target="_blank" rel="noopener"><img src="./img/splashfinalv5.png" alt="Open the full-size studio example showing the overwrite warning and contributor list" width="3024" height="1642" loading="lazy"></a>
-          <figcaption>Overwrite warning and contributor history in the studio.</figcaption>
+          <a href="./img/warning-56.png" target="_blank" rel="noopener"><img src="./img/warning-56.png" alt="Ask first warning with the contributor’s request to message them on Slack" loading="lazy"></a>
+          <figcaption>In this example, choose Go back and message the contributor before editing.</figcaption>
         </figure>
         <p><strong>Proceed Anyway</strong> continues the submission. It doesn’t grant permission. The viewer can also let a submission through without a warning if contributor data hasn’t loaded.</p>
         <p>To update what others see for your work, use the <a href="https://forms.gle/Ce4NLUxQb9oXs1RL7">permission change form</a>.</p>
