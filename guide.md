@@ -13,7 +13,7 @@ See the [full guide](https://bryyce19.github.io/mxm-contribs/guide).
 
 Select the people button to see the most recent contribution and earlier edits by month. Expand a name with a chevron to check language notes and contact links. The Assistant panel also shows the latest contributor.
 
-Check the [overwrite preferences](https://bryyce19.github.io/mxm-contribs/guide#permissions) for the language you’re editing before sending. Permissions load directly from the shared Google Sheet (anonymous read-only access), including regional matches such as Brazilian Portuguese. If refreshing fails, the viewer uses the last saved copy and marks it as stale. Look for 🔓 Overwrites allowed, 🙋‍🔒 Ask first, ⚠️ **No / Notify** (per the sheet legend, it would be nice to notify them—check notes for stricter requests), 🔒 Don’t overwrite, **No opinion** or 🛠️ Staff discretion. If asked to check first, cancel and contact the contributor. A missing warning doesn’t mean an overwrite is allowed.
+Check the [overwrite preferences](https://bryyce19.github.io/mxm-contribs/guide#permissions) for the language you’re editing before sending. Permissions load directly from the shared Google Sheet (anonymous read-only access), including regional matches such as Brazilian Portuguese. If refreshing fails, the viewer uses the last saved copy and marks it as stale. Look for 🔓 Overwrites allowed, 🙋‍🔒 Ask first, 🔒 Don’t overwrite, **No opinion** or 🛠️ Staff discretion. If asked to check first, cancel and contact the contributor. A missing warning doesn’t mean an overwrite is allowed.
 
 ## Update or troubleshoot
 

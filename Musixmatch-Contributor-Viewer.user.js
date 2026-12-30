@@ -533,7 +533,6 @@
   const MXM_STATUS = {
     ask: ['ask', 'Ask first', 'Ask before overwriting', 'ask'],
     no: ['no', 'Don’t overwrite', 'Does not allow overwrites', 'no'],
-    'no / notify': ['alert', 'No / Notify', 'It would be nice to notify before overwriting (check notes)', 'notify'],
     'no opinion': ['info', 'No opinion', 'No overwrite opinion stated', 'unknown'],
     yes: ['yes', 'Allowed', 'Allows overwrites', 'yes'],
     staff: ['staff', 'Staff', 'Overwrite at your discretion', 'staff']
@@ -603,9 +602,10 @@
     .replace(/[\u200b-\u200d\ufeff]/g, '')
     .trim()
     .toLowerCase()
-    .replace(/\s+/g, ' ');
+    .replace(/\s+/g, ' ')
+    .replace(/^no\s*\/\s*notify$/, 'no');
   const isWarningPermission = permission =>
-    permission === 'no' || permission === 'ask' || permission === 'no / notify';
+    permission === 'no' || permission === 'ask';
   const languageKey = value => String(value ?? '')
     .replace(/[\u200b-\u200d\ufeff]/g, '')
     .normalize('NFD')
@@ -768,7 +768,6 @@
     const flags = new Set(rows.map(row => normalizePermission(row?.permission)));
     if (flags.has('no')) return 'no';
     if (flags.has('ask')) return 'ask';
-    if (flags.has('no / notify')) return 'no / notify';
     return flags.size === 1 ? [...flags][0] : '';
   }
 
@@ -1130,7 +1129,6 @@
       height: 14px;
     }
     .mxm-status-ask { color: var(--mxm-cv-ask); background: var(--mxm-cv-ask-bg); }
-    .mxm-status-notify { color: var(--mxm-cv-ask); background: var(--mxm-cv-ask-bg); }
     .mxm-status-no { color: var(--mxm-cv-no); background: var(--mxm-cv-no-bg); }
     .mxm-status-yes { color: var(--mxm-cv-ok); background: var(--mxm-cv-ok-bg); }
     .mxm-status-staff { color: var(--mxm-cv-staff); background: var(--mxm-cv-staff-bg); }
@@ -3416,16 +3414,8 @@
     const keyExact = safeName.toLowerCase();
     const keyInit = normalizeName(safeName);
     const rawPerm = normalizePermission(permission);
-    const permVariant = rawPerm === 'ask'
-      ? 'ask'
-      : rawPerm === 'no / notify'
-        ? 'notify'
-        : rawPerm === 'yes'
-          ? 'yes'
-          : rawPerm === 'no'
-            ? 'no'
-            : 'unknown';
-    const permIcon = permVariant === 'notify' ? 'alert' : permVariant === 'unknown' ? 'info' : permVariant;
+    const permVariant = ['ask', 'yes', 'no'].includes(rawPerm) ? rawPerm : 'unknown';
+    const permIcon = permVariant === 'unknown' ? 'info' : permVariant;
 
     debugLog('Creating overwrite popup:', {
       contributorName: safeName,
@@ -3472,7 +3462,6 @@
     const unknownLangAmbiguous = !getTrackLanguageProfile().size && matchRows.some(row => !generalRule(row));
     const regionAmbiguous = getTrackLanguageProfile().size > 0 && isRegionFallbackOnly(matchRows);
     const ambiguous = unknownLangAmbiguous || regionAmbiguous;
-    const hasNotes = groupEntries.some((g) => g.notes.length > 0);
     const groupsHtml = groupEntries.map((group) => {
       const showPerms = ambiguous || groupEntries.length > 1 || group.perms.some((p) => p !== rawPerm);
       const langLine = group.language
@@ -3498,15 +3487,11 @@
         ? 'has a preference for a related Portuguese variant, and this track\u2019s language tag doesn\u2019t confirm an exact regional match. Check the details below before continuing.'
         : permVariant === 'ask'
           ? 'asks to be contacted before you overwrite these lyrics.'
-          : permVariant === 'notify'
-            ? (hasNotes
-              ? 'marked No / Notify: it would be nice to notify them. Check any notes below.'
-              : 'marked No / Notify: it would be nice to notify them before overwriting.')
-            : permVariant === 'yes'
-              ? 'allows overwrites on these lyrics.'
-              : permVariant === 'no'
-                ? 'doesn\u2019t allow overwrites on these lyrics.'
-                : 'has no confirmed overwrite permission on file. Check any notes below.';
+          : permVariant === 'yes'
+            ? 'allows overwrites on these lyrics.'
+            : permVariant === 'no'
+              ? 'doesn\u2019t allow overwrites on these lyrics.'
+              : 'has no confirmed overwrite permission on file. Check any notes below.';
 
     popup.innerHTML = `
       <div class="mxm-popup-sign is-${permVariant}" aria-hidden="true">${mxIcon(permIcon)}</div>
@@ -4437,7 +4422,7 @@
     if (name === localStorage.getItem('mxmMyName')?.trim().toLowerCase()) return;
     const rows = mxGetPermissionRows(latest.name);
     const permission = permissionFor(relevantRows(rows));
-    if (permission !== 'ask' && permission !== 'no' && permission !== 'no / notify') return;
+    if (permission !== 'ask' && permission !== 'no') return;
 
     event.preventDefault();
     event.stopImmediatePropagation();

@@ -589,11 +589,11 @@ try {
     await assertSendAllowed(page);
 
     // Brazilian Portuguese matching: Ana Silva on pt-BR matches Brazilian Portuguese -> No / Notify
-    await switchTrack(page, '55', 'Ana Silva', 'no / notify');
+    await switchTrack(page, '55', 'Ana Silva', 'don’t overwrite');
     await panel.locator('.mxm-most-recent .mxm-who').click();
     const anaBrStatus = await getMostRecentStatusBlob(page);
-    assert.match(anaBrStatus, /no \/ notify/i, `Expected No / Notify for pt-BR, got: ${anaBrStatus}`);
-    assert.match(anaBrStatus, /it would be nice to notify/i, `Expected legend notification wording for No / Notify, got: ${anaBrStatus}`);
+    assert.match(anaBrStatus, /don’t overwrite/i);
+    assert.ok(await panel.locator('.mxm-most-recent .mxm-status-no').count() > 0);
     await assertSendBlocked(page);
 
     // Plain Portuguese matching: Ana Silva on pt matches Portuguese -> Yes
@@ -601,18 +601,18 @@ try {
     await assertSendAllowed(page);
 
     // Short "Brazilian" label matching on pt-BR
-    await switchTrack(page, '77', 'Carlos Mendes', 'no / notify');
+    await switchTrack(page, '77', 'Carlos Mendes', 'don’t overwrite');
     await panel.locator('.mxm-most-recent .mxm-who').click();
-    assert.match(await getMostRecentStatusBlob(page), /it would be nice to notify/i, 'Expected legend notify metadata for Carlos Mendes');
+    assert.ok(await panel.locator('.mxm-most-recent .mxm-status-no').count() > 0);
     await assertSendBlocked(page);
 
     // Musixmatch-only row + No / Notify
-    await switchTrack(page, '88', 'Samira Patel', 'no / notify');
+    await switchTrack(page, '88', 'Samira Patel', 'don’t overwrite');
     await panel.locator('.mxm-most-recent .mxm-who').click();
     const samiraLinks = await getMostRecentLinks(page);
     assert.ok(samiraLinks.includes('https://www.musixmatch.com/profile/samira-patel-synth'));
     assert.ok(!samiraLinks.some(href => href.includes('slack.com')));
-    assert.match(await getMostRecentStatusBlob(page), /it would be nice to notify/i, 'Expected legend notify metadata for Samira Patel');
+    assert.ok(await panel.locator('.mxm-most-recent .mxm-status-no').count() > 0);
     await assertSendBlocked(page);
 
     // Slack-only row + Staff discretion (no overwrite block)
@@ -626,6 +626,7 @@ try {
 
     // Name normalization ("Luca R." in sheet vs "Luca Rossi" in history) + neither link
     await switchTrack(page, '100', 'Luca Rossi', 'ask first');
+    assert.ok(await panel.locator('.mxm-most-recent .mxm-status-ask').count() > 0);
     await panel.locator('.mxm-most-recent .mxm-who').click();
     const lucaLinks = await getMostRecentLinks(page);
     assert.equal(lucaLinks.length, 0);

@@ -5,7 +5,7 @@ A Tampermonkey userscript that enhances the Musixmatch experience by displaying 
 ## Features
 
 - **Contributor Information Display**: View detailed contributor information directly in the studio
-- **Overwrite Protection**: Automatic detection and warnings (including `No / Notify`) powered directly by the shared Google Sheet with last-known-good caching and stale indicators
+- **Overwrite Protection**: Automatic detection and warnings powered directly by the shared Google Sheet with last-known-good caching and stale indicators
 - **Theme Support**: Dark and light mode with persistent preferences
 - **Contributor Filtering**: Filter contributors by role and status
 - **Quick Access Links**: Direct links to contributor profiles and Slack
