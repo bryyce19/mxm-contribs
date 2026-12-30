@@ -68,7 +68,7 @@
       margin-bottom: 30px;
     }
 
-    a.button {
+    .button {
       background-color: #FF5228;
       color: white;
       padding: 14px 28px;
@@ -349,19 +349,35 @@
       font-family: inherit;
     }
 
-    /* 3D Tilt Styles */
-    .tilt-card {
-      perspective: 1000px;
-      transform-style: preserve-3d;
-      transition: transform 0.2s ease;
-      will-change: transform;
+    .hero-preview {
+      margin: 40px auto 30px;
+      width: min(94%, 1120px);
     }
+
+    .tilt-card { perspective: 1800px; }
 
     .tilt-inner {
       border-radius: 12px;
       overflow: hidden;
-      transition: transform 0.2s ease;
-      will-change: transform;
+    }
+
+    @media (hover: hover) and (pointer: fine) and (min-width: 769px) and (prefers-reduced-motion: no-preference) {
+      .tilt-inner {
+        transform: var(--tilt, rotateX(0deg) rotateY(0deg));
+        transition: transform 420ms cubic-bezier(.22,.61,.36,1);
+      }
+    }
+
+    @media (max-width: 768px) {
+      .hero-preview { margin: 24px auto; width: min(84%, 480px); }
+      .alt-options { margin-top: 30px; padding: 20px; }
+      .option-buttons { gap: 10px; }
+    }
+
+    @media (max-width: 480px) {
+      h1 { font-size: 24px; margin-bottom: 12px; }
+      h1 + p { font-size: 15px; line-height: 1.45; margin: 0 auto 20px; }
+      .option-buttons .button { width: 100%; box-sizing: border-box; justify-content: center; }
     }
 
     .tilt-card img {
@@ -709,10 +725,15 @@
     more.</p>
   <a class="button" id="installBtn" href="#"><i class="fas fa-download"></i> Install Script</a>
 
-  <div style="margin: 40px auto 30px; width: min(94%, 1120px);">
+  <div class="hero-preview">
     <div class="tilt-card">
       <div class="tilt-inner">
-        <a href="./img/hero-56.png" target="_blank" rel="noopener"><img src="./img/hero-56.png" width="2680" height="1160" alt="Assistant, contributor history and an Ask first warning in light mode. Open full size."></a>
+        <a href="./img/hero-56.png" target="_blank" rel="noopener">
+          <picture>
+            <source media="(max-width: 768px)" srcset="./img/hero-56-mobile.png">
+            <img src="./img/hero-56.png" width="2680" height="1160" alt="Assistant, contributor history and an Ask first warning in light mode. Open full size.">
+          </picture>
+        </a>
       </div>
     </div>
   </div>
@@ -858,14 +879,14 @@
       const x = e.clientX - left - width / 2;
       const y = e.clientY - top - height / 2;
 
-      const rotateX = (-y / height) * 20;
-      const rotateY = (x / width) * 20;
+      const rotateX = (-y / height) * 4;
+      const rotateY = (x / width) * 4;
 
-      tiltInner.style.transform = `rotateX(${rotateX}deg) rotateY(${rotateY}deg)`;
+      tiltInner.style.setProperty('--tilt', `rotateX(${rotateX}deg) rotateY(${rotateY}deg)`);
     });
 
     tiltCard.addEventListener('mouseleave', () => {
-      tiltInner.style.transform = 'rotateX(0deg) rotateY(0deg)';
+      tiltInner.style.removeProperty('--tilt');
     });
 
     // Show popup after a short delay
