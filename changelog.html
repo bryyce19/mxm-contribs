@@ -337,6 +337,22 @@
 
     <details open>
       <summary>
+        <span>Version 5.6.0</span>
+        <span class="version-date">December 28, 2026</span>
+      </summary>
+      <ul class="version-content">
+        <li class="improvement"><i class="fas fa-arrow-up"></i> Refreshed both themes, the menu and overwrite warnings with Studio typography, clearer permission icons and subtle animations that respect reduced motion.</li>
+        <li class="improvement"><i class="fas fa-arrow-up"></i> Added search, specialist and unique-name filters, manual refresh, suggested Studio names, labeled notes and copyable diagnostics.</li>
+        <li class="improvement"><i class="fas fa-arrow-up"></i> Switched permission loading from the personal sheet and OpenSheet to direct anonymous GET requests against the shared Google Sheet.</li>
+        <li class="improvement"><i class="fas fa-arrow-up"></i> Cached the last valid permission sheet locally with a stale-data indicator when refreshes fail, improved language matching (including Brazilian Portuguese), and aligned <strong>No / Notify</strong> and <strong>No opinion</strong> labels with the shared sheet legend.</li>
+        <li class="improvement"><i class="fas fa-arrow-up"></i> Overwrite warnings now check the reported lyrics language before general preferences.</li>
+        <li class="improvement"><i class="fas fa-arrow-up"></i> Grouped consecutive events from the same name and role within 30 seconds. The most recent entry now appears only once.</li>
+        <li class="fix"><i class="fas fa-wrench"></i> Restored the smaller contributor card when Assistant reopens and prevented late responses from showing the previous track’s history.</li>
+      </ul>
+    </details>
+
+    <details>
+      <summary>
         <span>Version 5.5.5</span>
         <span class="version-date">May 20, 2026</span>
       </summary>

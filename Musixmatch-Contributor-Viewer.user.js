@@ -2,54 +2,58 @@
 // @name         Musixmatch-Contributor-Viewer
 // @author       Bryce
 // @namespace    http://tampermonkey.net/
-// @version      5.5.5
-// @description  Fixed contributor card layout and visibility bugs when minimizing the Assistant menu.
+// @version      5.6.0
+// @description  View contributor history and overwrite preferences in Musixmatch Studio.
 // @icon         https://raw.githubusercontent.com/bryyce19/mxm-contribs/refs/heads/main/img/finallogosquare.png
 // @match        https://curators.musixmatch.com/*
 // @match        https://curators-beta.musixmatch.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      musixmatch.com
-// @connect      opensheet.elk.sh
+// @connect      docs.google.com
 // @updateURL    https://github.com/bryyce19/mxm-contribs/raw/refs/heads/main/Musixmatch-Contributor-Viewer.user.js
 // @downloadURL  https://github.com/bryyce19/mxm-contribs/raw/refs/heads/main/Musixmatch-Contributor-Viewer.user.js
 // ==/UserScript==
 
 (function () {
   'use strict';
+  if (window.name === 'mxm-profile-preview' && window !== window.top) return;
 
-  const SHEET_URL = 'https://opensheet.elk.sh/1p_8KtGQG1F4ztIy_yGKGIo-T6Le_d5HmXuMERAhBIZM/Sheet1';
+  const SHEET_ID = '1nwL399kduU9pGyRBNgDcOhwt1DlQ5kSWI_Bj7jByJKE';
+  const SHEET_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/htmlview/sheet?gid=0`;
+  const PERMISSION_CACHE_KEY = 'mxmPermissionCacheV1';
+  const PERMISSION_CACHE_VERSION = 1;
+  const ALLOWED_MXM_HOSTS = new Set(['www.musixmatch.com', 'musixmatch.com']);
+  const ALLOWED_SLACK_HOSTS = new Set(['musixmatch-community.slack.com', 'lyricscurators.slack.com']);
+  const GOOGLE_REDIRECT_HOSTS = new Set(['www.google.com', 'google.com']);
   const roleIcons = {
     specialist: 'https://github.com/bryyce19/mxm-contribs/blob/main/img/spec1.png?raw=true',
     curator: 'https://github.com/bryyce19/mxm-contribs/blob/main/img/curator1.png?raw=true',
     fallback: 'https://github.com/bryyce19/mxm-contribs/blob/main/img/grad1.png?raw=true'
   };
   const emojiFallback = { editor: '✍️', admin: '🛡' };
-  const lockDisplay = {
-    yes: ['🔓', 'Allows overwrites'],
-    ask: ['🙋‍🔒', 'Ask before overwriting'],
-    no: ['🔒', 'Does not allow overwrites'],
-    staff: ['🛠️', 'Overwrite at your discretion'],
-    'no / notify': ['🔒', 'Does not allow overwrites']
-  };
-  let contributors = [], lastLyricsUrl = '', lastTaskId = '',
+  let lastLyricsUrl = '', lastTaskId = '',
     isDark = localStorage.getItem('mxmTheme') === null ? true : localStorage.getItem('mxmTheme') === 'dark',
-    permissionData = {};
+    permissionData = Object.create(null);
+  let permissionRowCount = 0;
   let lastPermissionFetch = 0;
+  let permissionCacheSource = 'none'; // 'none' | 'live' | 'cache'
+  let permissionFetchFailed = false;
+  let permissionFetchError = '';
+  let permissionFetchPromise = null;
+  let permissionVersion = 0;
+  let permissionRowsSignature = '';
+  let lastPermissionRowsChanged = false;
   const PERMISSION_CACHE_DURATION = 5 * 60 * 1000; // 5 minutes
-  let hasAcknowledgedWarning = false;
+  let confirmedSendButton = null;
   let debugMode = false;
   let currentPageContributors = []; // track contributors for current page only
-  let pendingFetches = new Map(); // Track pending fetches to prevent duplicates
-  let fetchDebounceTimers = new Map(); // Track debounce timers
-
   // Simple resize variables
   let isResizing = false;
   let startX = 0;
   let startWidth = 0;
   const MIN_WIDTH = 300; // Minimum width
-  const MAX_WIDTH = window.innerWidth / 2; // Half screen width
 
-  // enhanced debugging log funcction
+  // Opt-in diagnostic logging
   const debugLog = (...args) => {
     if (debugMode) {
       const timestamp = new Date().toISOString();
@@ -65,7 +69,7 @@
           lastTaskId,
           currentContributors: currentPageContributors,
           permissionDataSize: Object.keys(permissionData).length,
-          hasAcknowledgedWarning,
+          confirmedSendButton,
           isDark
         });
       }
@@ -125,508 +129,1625 @@
     return parts[0].toLowerCase();
   };
 
-  const fetchPermissionData = () => new Promise(resolve => {
-    const startTime = Date.now();
-    debugLog('Fetching permission data...');
+  const cleanSheetText = (value, preserveNewlines = false) => {
+    const stripped = String(value ?? '').replace(/[\u200B-\u200D\uFEFF]/g, '');
+    if (preserveNewlines) {
+      return stripped
+        .replace(/\r\n?/g, '\n')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n[ \t]+/g, '\n')
+        .trim();
+    }
+    return stripped.replace(/\s+/g, ' ').trim();
+  };
 
-    const now = Date.now();
-    // return cached data if it's still fresh
-    if (permissionData && Object.keys(permissionData).length > 0 && (now - lastPermissionFetch) < PERMISSION_CACHE_DURATION) {
-      debugLog('Using cached permission data');
-      debugPerformance('Permission data cache hit', startTime);
-      resolve(permissionData);
-      return;
+  const parseSheetName = (rawSpecialist) => {
+    const text = cleanSheetText(rawSpecialist);
+    if (!text) return '';
+    return text.split(/\s*\/\s*|\s+@/)[0].replace(/\s+/g, ' ').trim();
+  };
+
+  const classifyValidatedSheetUrl = (parsed) => {
+    if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (ALLOWED_MXM_HOSTS.has(host) && /^\/profile\/[A-Za-z0-9._~-]+\/?$/.test(parsed.pathname)) {
+      return { type: 'musixmatch', url: parsed.href };
+    }
+    if (ALLOWED_SLACK_HOSTS.has(host) && /^\/(?:team|archives)\/[A-Za-z0-9_-]+\/?$/.test(parsed.pathname)) {
+      return { type: 'slack', url: parsed.href };
+    }
+    return null;
+  };
+
+  const unwrapAndClassifySheetLink = (rawHref) => {
+    if (typeof rawHref !== 'string') return null;
+    const trimmed = rawHref.trim();
+    if (!trimmed) return null;
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return null;
+    if (GOOGLE_REDIRECT_HOSTS.has(parsed.hostname.toLowerCase()) && parsed.pathname === '/url') {
+      const target = (parsed.searchParams.get('q') || parsed.searchParams.get('url') || '').trim();
+      if (!target) return null;
+      try {
+        parsed = new URL(target);
+      } catch {
+        return null;
+      }
+      // Do not follow nested redirects.
+      return classifyValidatedSheetUrl(parsed);
+    }
+    return classifyValidatedSheetUrl(parsed);
+  };
+
+  const sanitizePermissionLink = (rawHref, expectedType) => {
+    const classified = unwrapAndClassifySheetLink(rawHref);
+    return classified && classified.type === expectedType ? classified.url : '';
+  };
+
+  const sanitizePermissionRow = (row) => {
+    if (!row || typeof row !== 'object') return null;
+    const name = cleanSheetText(row.name);
+    if (!name) return null;
+    return {
+      language: cleanSheetText(row.language),
+      name,
+      permission: cleanSheetText(row.permission).toLowerCase(),
+      note: cleanSheetText(row.note, true),
+      musixmatch_link: sanitizePermissionLink(row.musixmatch_link, 'musixmatch'),
+      slack_link: sanitizePermissionLink(row.slack_link, 'slack')
+    };
+  };
+
+  const isAllowedSheetResponseUrl = (url) => {
+    if (typeof url !== 'string' || !url.trim()) return true;
+    try {
+      const parsed = new URL(url.trim());
+      return parsed.protocol === 'https:'
+        && !parsed.username
+        && !parsed.password
+        && !parsed.port
+        && parsed.hostname.toLowerCase() === 'docs.google.com'
+        && parsed.pathname.startsWith(`/spreadsheets/d/${SHEET_ID}/`);
+    } catch {
+      return false;
+    }
+  };
+
+  const parsePermissionSheet = (html) => {
+    if (typeof html !== 'string' || !html.trim()) {
+      throw new Error('Empty spreadsheet response');
+    }
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const tables = [...doc.querySelectorAll('table.waffle')];
+    if (!tables.length) {
+      throw new Error('Spreadsheet table not found');
     }
 
-    GM_xmlhttpRequest({
-      method: 'GET',
-      url: SHEET_URL,
-      onload: res => {
-        try {
-          const rows = JSON.parse(res.responseText);
-          const data = {};
-          rows.forEach(row => {
-            const key = row.name?.trim().toLowerCase();
-            if (!key) return;
+    let headerValidated = false;
+    let headerHasRowNum = false;
+    const records = [];
 
-            const entry = {
-              permission: (row.permission || '').toLowerCase(),
-              note: row.note || '',
-              language: row.language || '',
-              musixmatch_link: row.musixmatch_link,
-              slack_link: row.slack_link
-            };
+    for (const table of tables) {
+      const rows = table.tBodies.length
+        ? [...table.tBodies].flatMap((tb) => [...tb.rows])
+        : [...table.rows].filter((r) => r.parentElement?.tagName !== 'THEAD');
 
-            // Store under raw key (lowercased)
-            if (!data[key]) data[key] = [];
-            data[key].push(entry);
+      for (const tr of rows) {
+        const cells = [...tr.cells];
+        if (!cells.length || cells.every((c) => c.classList.contains('freezebar-cell'))) continue;
 
-            // Also store under normalized key to handle "Name M." vs "Name M" issues
-            const normalizedKey = normalizeName(row.name);
-            if (normalizedKey && normalizedKey !== key) {
-              if (!data[normalizedKey]) data[normalizedKey] = [];
-              data[normalizedKey].push(entry);
+        const firstIsRowNum = cells[0].tagName === 'TH' && /^\d*$/.test(cleanSheetText(cells[0].textContent));
+        const offset = headerValidated ? (headerHasRowNum ? 1 : 0) : (firstIsRowNum ? 1 : 0);
+        if (headerValidated && headerHasRowNum && cells[0].tagName !== 'TH') continue;
+        if (cells.length < offset + 3) continue;
+
+        const aText = cleanSheetText(cells[offset]?.textContent);
+        const bText = cleanSheetText(cells[offset + 1]?.textContent);
+        const cText = cleanSheetText(cells[offset + 2]?.textContent);
+        const dText = cells[offset + 3] ? cleanSheetText(cells[offset + 3].textContent, true) : '';
+        if (!aText && !bText && !cText && !dText) continue;
+
+        if (!headerValidated) {
+          if (cells.length < offset + 4) {
+            throw new Error('Unexpected spreadsheet headers');
+          }
+          for (let i = offset; i < offset + 4; i++) {
+            if (cells[i].colSpan > 1 || cells[i].rowSpan > 1) {
+              throw new Error('Unexpected merged header cell');
             }
-          });
-          permissionData = data;
-          lastPermissionFetch = now;
-          debugLog(`Successfully loaded permission data for ${Object.keys(data).length} contributors`);
-          debugPerformance('Permission data fetch', startTime);
-          resolve(data);
-        } catch (error) {
-          debugError(error, { responseText: res.responseText });
-          resolve({});
+          }
+          const hA = aText.toLowerCase();
+          const hB = bText.toLowerCase();
+          const hC = cText.toLowerCase();
+          const hD = dText.toLowerCase();
+          if (hA !== 'language' || hB !== 'specialist' || !/^permission\b/.test(hC) || !/^notes?\b/.test(hD)) {
+            throw new Error('Unexpected spreadsheet headers');
+          }
+          headerValidated = true;
+          headerHasRowNum = firstIsRowNum;
+          continue;
         }
-      },
-      onerror: error => {
-        debugError(error, { url: SHEET_URL });
-        resolve({});
+
+        if (cells[offset].colSpan > 1 || cells[offset + 1].colSpan > 1 || cells[offset + 2].colSpan > 1) {
+          throw new Error('Unexpected merged spreadsheet cell');
+        }
+
+        const name = parseSheetName(bText);
+        if (!name) continue;
+
+        let musixmatch_link = '';
+        let slack_link = '';
+        cells[offset + 1].querySelectorAll('a[href]').forEach((anchor) => {
+          const link = unwrapAndClassifySheetLink(anchor.getAttribute('href'));
+          if (!link) return;
+          if (link.type === 'musixmatch' && !musixmatch_link) musixmatch_link = link.url;
+          if (link.type === 'slack' && !slack_link) slack_link = link.url;
+        });
+
+        records.push({
+          language: aText,
+          name,
+          permission: cText.toLowerCase(),
+          note: dText,
+          musixmatch_link,
+          slack_link
+        });
+      }
+    }
+
+    if (!headerValidated) {
+      throw new Error('Spreadsheet headers not found');
+    }
+    if (!records.length) {
+      throw new Error('No permission records found');
+    }
+    return records;
+  };
+
+  const buildPermissionMap = (rows) => {
+    const data = Object.create(null);
+    rows.forEach((row) => {
+      const key = row.name?.trim().toLowerCase();
+      if (!key) return;
+
+      const entry = {
+        permission: (row.permission || '').trim().toLowerCase(),
+        note: row.note || '',
+        language: row.language || '',
+        musixmatch_link: row.musixmatch_link || '',
+        slack_link: row.slack_link || ''
+      };
+
+      // Store under raw key (lowercased)
+      if (!data[key]) data[key] = [];
+      data[key].push(entry);
+
+      // Also store under normalized key to handle "Name M." vs "Name M" issues
+      const normalizedKey = normalizeName(row.name);
+      if (normalizedKey && normalizedKey !== key) {
+        if (!data[normalizedKey]) data[normalizedKey] = [];
+        data[normalizedKey].push(entry);
       }
     });
+    return data;
+  };
+
+  const applyPermissionSnapshot = (rows, fetchedAt, source) => {
+    const signature = JSON.stringify(rows);
+    const rowsChanged = signature !== permissionRowsSignature;
+    permissionData = buildPermissionMap(rows);
+    permissionRowCount = rows.length;
+    lastPermissionFetch = fetchedAt;
+    permissionCacheSource = source;
+    permissionRowsSignature = signature;
+    permissionVersion++;
+    return rowsChanged;
+  };
+
+  const readPermissionCache = () => {
+    try {
+      const raw = localStorage.getItem(PERMISSION_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      if (parsed.version !== PERMISSION_CACHE_VERSION || parsed.sourceUrl !== SHEET_URL) return null;
+      if (!Number.isFinite(parsed.fetchedAt) || parsed.fetchedAt <= 0) return null;
+      if (!Array.isArray(parsed.rows) || parsed.rows.length === 0) return null;
+      const rows = parsed.rows.map(sanitizePermissionRow).filter(Boolean);
+      if (!rows.length) return null;
+      return { fetchedAt: parsed.fetchedAt, rows };
+    } catch (error) {
+      debugError(error, { context: 'readPermissionCache' });
+      return null;
+    }
+  };
+
+  const writePermissionCache = (rows, fetchedAt) => {
+    try {
+      localStorage.setItem(PERMISSION_CACHE_KEY, JSON.stringify({
+        version: PERMISSION_CACHE_VERSION,
+        sourceUrl: SHEET_URL,
+        fetchedAt,
+        rows
+      }));
+    } catch (error) {
+      debugError(error, { context: 'writePermissionCache' });
+    }
+  };
+
+  const hydratePermissionCache = () => {
+    if (permissionRowCount > 0) return;
+    const cached = readPermissionCache();
+    if (!cached) return;
+    applyPermissionSnapshot(cached.rows, cached.fetchedAt, 'cache');
+    debugLog(`Hydrated ${cached.rows.length} permission records from cache`);
+  };
+
+  const isPermissionCacheFresh = (now = Date.now()) => (
+    permissionRowCount > 0 &&
+    !permissionFetchFailed &&
+    lastPermissionFetch > 0 &&
+    lastPermissionFetch <= now + 60 * 1000 &&
+    (now - lastPermissionFetch) < PERMISSION_CACHE_DURATION
+  );
+
+  const formatPermissionCacheTime = (timestamp) => {
+    if (!Number.isFinite(timestamp) || timestamp <= 0) return '';
+    const dt = mxFormatDateTime(new Date(timestamp));
+    if (dt.date === '—') return '';
+    return dt.time ? `${dt.date}, ${dt.time}` : dt.date;
+  };
+
+  const getPermissionCacheBannerState = (now = Date.now()) => {
+    if (permissionRowCount > 0) {
+      const isExpired = lastPermissionFetch <= 0
+        || lastPermissionFetch > now + 60 * 1000
+        || (now - lastPermissionFetch) >= PERMISSION_CACHE_DURATION;
+      if (permissionFetchFailed || (permissionCacheSource === 'cache' && isExpired && !permissionFetchPromise)) {
+        const savedAt = formatPermissionCacheTime(lastPermissionFetch);
+        return {
+          kind: 'stale',
+          text: savedAt ? `Using cached preferences · Saved ${savedAt}` : 'Using cached preferences',
+          note: savedAt ? `Using cached preferences (saved ${savedAt}).` : 'Using cached preferences.',
+          error: permissionFetchError
+        };
+      }
+      return null;
+    }
+    if (permissionFetchFailed) {
+      return {
+        kind: 'error',
+        text: 'Couldn’t load preferences.',
+        note: 'Preferences unavailable.',
+        error: permissionFetchError
+      };
+    }
+    return null;
+  };
+
+  hydratePermissionCache();
+
+  const fetchPermissionData = ({ force = false } = {}) => {
+    const startTime = Date.now();
+    if (permissionFetchPromise) return permissionFetchPromise;
+
+    const now = Date.now();
+    if (!force && isPermissionCacheFresh(now)) {
+      debugLog('Using fresh permission data cache');
+      debugPerformance('Permission data cache hit', startTime);
+      return Promise.resolve(permissionData);
+    }
+
+    debugLog('Fetching permission data...');
+    const previousSignature = permissionRowsSignature;
+    lastPermissionRowsChanged = false;
+
+    permissionFetchPromise = new Promise((resolve) => {
+      const fail = (reason, error) => {
+        permissionFetchFailed = true;
+        permissionFetchError = reason;
+        permissionVersion++;
+        if (error) debugError(error, { url: SHEET_URL, reason });
+        else debugLog('Permission fetch failed:', reason);
+        resolve(permissionData);
+      };
+
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET',
+          url: SHEET_URL,
+          anonymous: true,
+          timeout: 12000,
+          ontimeout: () => fail('Permission sheet request timed out'),
+          onerror: (error) => fail('Couldn’t reach permission sheet', error),
+          onload: (res) => {
+            try {
+              if (!(res && res.status >= 200 && res.status < 300)) {
+                fail(`Permission sheet returned ${res?.status ?? 'no status'}`);
+                return;
+              }
+              if (!isAllowedSheetResponseUrl(res.finalUrl)) {
+                fail('Unexpected spreadsheet redirect');
+                return;
+              }
+              const rows = parsePermissionSheet(res.responseText);
+              const fetchedAt = Date.now();
+              permissionFetchFailed = false;
+              permissionFetchError = '';
+              applyPermissionSnapshot(rows, fetchedAt, 'live');
+              lastPermissionRowsChanged = permissionRowsSignature !== previousSignature;
+              writePermissionCache(rows, fetchedAt);
+              debugLog(`Successfully loaded ${rows.length} permission records for ${Object.keys(permissionData).length} lookup keys`);
+              debugPerformance('Permission data fetch', startTime);
+              resolve(permissionData);
+            } catch (error) {
+              fail(error?.message || 'Couldn’t parse permission sheet', error);
+            }
+          }
+        });
+      } catch (error) {
+        fail(error?.message || 'Couldn’t request permission sheet', error);
+      }
+    }).finally(() => {
+      permissionFetchPromise = null;
+    });
+
+    return permissionFetchPromise;
+  };
+
+  // --- SHARED HELPERS & STYLES ---
+  const MXM_ICONS = {
+    search: '<circle cx="10" cy="10" r="6.75"/><path d="m15 15 6 6"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+    moon: '<path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/>',
+    clip: '<rect x="8" y="2" width="8" height="5" rx="1.6"/><path d="M8 4.5H6a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6.5a2 2 0 0 0-2-2h-2"/>',
+    x: '<path d="m6 6 12 12M6 18 18 6"/>',
+    ask: '<path d="M7 13V6a1.5 1.5 0 0 1 3 0v5-7.5a1.5 1.5 0 0 1 3 0V11 5a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-12 4l-4-6a1.6 1.6 0 0 1 2.6-1.8L7 13Z"/>',
+    no: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>',
+    yes: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0m-4 8v2"/>',
+    users: '<circle cx="9" cy="7" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m0-18a4 4 0 0 1 0 8m2 3a5 5 0 0 1 4 5v2"/>',
+    profile: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="9" r="3"/><path d="M5 19c2-6 12-6 14 0"/>',
+    slack: '<g stroke-width="3.8"><path d="M9 3v6M3 9h.1M15 9h6M15 3h.1M15 15v6M21 15h-.1M9 15H3M9 21h-.1"/></g>',
+    arrow: '<path d="M6 18 18 6H7m11 0v11"/>',
+    site: '<circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/>',
+    book: '<path d="M12 6c-3-2-6-2-10-2v15q6-1 10 1 4-2 10-1V4q-6 0-10 2v14"/>',
+    bug: '<rect x="7" y="6" width="10" height="15" rx="5"/><path d="M3 8l4 2m10 0 4-2M3 14h4m10 0h4M3 20l4-2m10 0 4 2M8 3l2 3m6-3-2 3"/>',
+    size: '<path d="m3 12 4-4m-4 4 4 4m14-4-4-4m4 4-4 4M3 12h18"/>',
+    check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+    staff: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+    alert: '<path d="M10.3 3.9 2.2 18a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4m0 4h.01"/>',
+    error: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3.5h.01"/>',
+    code: '<path d="m8 7-5 5 5 5m8-10 5 5-5 5m-2-13-4 16"/>',
+    bulb: '<path d="M9 18h6m-5 3h4M12 3a6 6 0 0 0-3.5 10.9c.7.5 1 1.3 1 2.1h5c0-.8.3-1.6 1-2.1A6 6 0 0 0 12 3Z"/>',
+    refresh: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>'
+  };
+
+  const MXM_STATUS = {
+    ask: ['ask', 'Ask first', 'Ask before overwriting', 'ask'],
+    no: ['no', 'Don’t overwrite', 'Does not allow overwrites', 'no'],
+    'no / notify': ['alert', 'No / Notify', 'It would be nice to notify before overwriting (check notes)', 'notify'],
+    'no opinion': ['info', 'No opinion', 'No overwrite opinion stated', 'unknown'],
+    yes: ['yes', 'Allowed', 'Allows overwrites', 'yes'],
+    staff: ['staff', 'Staff', 'Overwrite at your discretion', 'staff']
+  };
+
+  const mxHas = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+  const mxEscape = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
+
+  const mxSafeUrl = (value) => {
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    if (!/^(https?:)?\/\//i.test(trimmed)) return '';
+    try {
+      const parsed = new URL(trimmed, window.location.href);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : '';
+    } catch {
+      return '';
+    }
+  };
+
+  const mxIcon = (key, className = '') => {
+    if (!mxHas(MXM_ICONS, key)) return '';
+    const cls = className ? `mxm-icon ${mxEscape(className)}` : 'mxm-icon';
+    return `<svg aria-hidden="true" class="${cls}" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${MXM_ICONS[key]}</svg>`;
+  };
+
+  const mxStatus = (permission) => {
+    const key = normalizePermission(permission);
+    const [iconKey, label, title, mod] = mxHas(MXM_STATUS, key)
+      ? MXM_STATUS[key]
+      : ['info', 'No info', 'No overwrite info', 'unknown'];
+    return `<span class="mxm-status mxm-status-${mod}" aria-label="${mxEscape(title)}" title="${mxEscape(title)}">${mxIcon(iconKey)}${mxEscape(label)}</span>`;
+  };
+
+  const mxContacts = (entry) => {
+    if (!entry) return '';
+    const links = [
+      ['profile', 'Profile', mxSafeUrl(entry.musixmatch_link)],
+      ['slack', 'Slack', mxSafeUrl(entry.slack_link)]
+    ].filter(([, , href]) => href);
+    if (!links.length) return '';
+    return `<div class="mxm-links">${links.map(([iconKey, label, href]) =>
+      `<a class="mxm-link" href="${mxEscape(href)}" target="_blank" rel="noopener noreferrer">${mxIcon(iconKey)}${mxEscape(label)}${mxIcon('arrow', 'mxm-icon-arrow')}</a>`
+    ).join('')}</div>`;
+  };
+
+  const mxRole = (contributor) => {
+    const rawRole = String(contributor?.role ?? '').trim();
+    const roleKey = rawRole.toLowerCase();
+    const label = rawRole ? rawRole.charAt(0).toUpperCase() + rawRole.slice(1) : 'Contributor';
+    const src = mxHas(roleIcons, roleKey)
+      ? roleIcons[roleKey]
+      : (mxHas(emojiFallback, roleKey) ? emojiFallback[roleKey] : roleIcons.fallback);
+    const safeSrc = mxSafeUrl(src);
+    if (safeSrc) {
+      return `<img class="mxm-role-icon" src="${mxEscape(safeSrc)}" alt="${mxEscape(label)}" title="${mxEscape(label)}" draggable="false">`;
+    }
+    return `<span class="mxm-role-icon" role="img" aria-label="${mxEscape(label)}" title="${mxEscape(label)}">${mxEscape(src)}</span>`;
+  };
+
+  // Use the recording's lyrics language, never the browser or Studio UI locale.
+  let trackLanguages = [];
+  const normalizePermission = value => String(value ?? '')
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  const isWarningPermission = permission =>
+    permission === 'no' || permission === 'ask' || permission === 'no / notify';
+  const languageKey = value => String(value ?? '')
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .trim()
+    .toLowerCase()
+    .replaceAll('_', '-')
+    .replace(/\s+/g, ' ');
+  // Maps sheet language names, ISO 639 codes, and verified Musixmatch identifiers
+  // (e.g. z1 for Traditional Chinese). Avoids ISO collisions such as br (Breton).
+  const MXM_LANGUAGE_ALIASES = Object.create(null);
+  [
+    ['ar', ['arabic', 'ara']],
+    ['as', ['assamese', 'asm']],
+    ['bn', ['bengali', 'ben', 'bangla']],
+    ['bcl', ['bikol', 'bik', 'central bikol']],
+    ['pt-br', ['brazilian', 'brazilian portuguese', 'portuguese (brazil)', 'portuguese (brazilian)', 'portuguese - brazil', 'portuguese-brazil', 'portuguese brazil', 'portuguese, brazil', 'portuguese, brazilian']],
+    ['bg', ['bulgarian', 'bul']],
+    ['ceb', ['cebuano']],
+    ['zh', ['chinese', 'zho', 'chi', 'z1', 'cmn', 'mandarin', 'mandarin chinese', 'simplified chinese', 'traditional chinese', 'chinese (simplified)', 'chinese (traditional)', 'chinese - simplified', 'chinese - traditional']],
+    ['hr', ['croatian', 'hrv']],
+    ['cs', ['czech', 'ces', 'cze']],
+    ['da', ['danish', 'dan']],
+    ['nl', ['dutch', 'nld', 'dut']],
+    ['en', ['english', 'eng']],
+    ['fi', ['finnish', 'fin']],
+    ['fr', ['french', 'fra', 'fre']],
+    ['de', ['german', 'deu', 'ger']],
+    ['el', ['greek', 'ell', 'gre', 'modern greek']],
+    ['ht', ['haitian', 'hat', 'haitian creole', 'haitian, haitian creole', 'kreyol ayisyen']],
+    ['bgc', ['haryanvi']],
+    ['ha', ['hausa', 'hau']],
+    ['he', ['hebrew', 'heb', 'iw']],
+    ['hi', ['hindi', 'hin']],
+    ['hu', ['hungarian', 'hun']],
+    ['ig', ['igbo', 'ibo']],
+    ['id', ['indonesian', 'ind', 'in', 'bahasa indonesia']],
+    ['it', ['italian', 'ita']],
+    ['ja', ['japanese', 'jpn']],
+    ['jv', ['javanese', 'jav']],
+    ['kn', ['kannada', 'kan']],
+    ['ko', ['korean', 'kor']],
+    ['ln', ['lingala', 'lin']],
+    ['ms', ['malay', 'msa', 'may', 'bahasa melayu']],
+    ['ml', ['malayalam', 'mal']],
+    ['mr', ['marathi', 'mar']],
+    ['ne', ['nepali', 'nep']],
+    ['no', ['norwegian', 'nor', 'nb', 'nn', 'nob', 'nno', 'norwegian bokmal', 'norwegian nynorsk', 'norwegian (bokmal)', 'norwegian (nynorsk)', 'bokmal', 'nynorsk']],
+    ['or', ['odia', 'ori', 'oriya']],
+    ['fa', ['persian', 'fas', 'per', 'farsi']],
+    ['pl', ['polish', 'pol']],
+    ['pt', ['portuguese', 'por']],
+    ['pt-pt', ['european portuguese', 'portuguese (portugal)', 'portuguese - portugal', 'portuguese-portugal', 'portuguese portugal', 'portuguese, portugal']],
+    ['pa', ['punjabi', 'pan', 'panjabi', 'punjabi, panjabi']],
+    ['ro', ['romanian', 'ron', 'rum']],
+    ['ru', ['russian', 'rus']],
+    ['sa', ['sanskrit', 'san']],
+    ['sn', ['shona', 'sna']],
+    ['sk', ['slovak', 'slk', 'slo']],
+    ['es', ['spanish', 'spa', 'castilian', 'spanish, castilian']],
+    ['su', ['sundanese', 'sun']],
+    ['sv', ['swedish', 'swe']],
+    ['tl', ['tagalog', 'tgl', 'fil', 'filipino']],
+    ['ta', ['tamil', 'tam']],
+    ['te', ['telugu', 'tel']],
+    ['th', ['thai', 'tha']],
+    ['ts', ['tsonga', 'tso']],
+    ['tr', ['turkish', 'tur']],
+    ['uk', ['ukrainian', 'ukr']],
+    ['ur', ['urdu', 'urd']],
+    ['ve', ['venda', 'ven']],
+    ['vi', ['vietnamese', 'vie']],
+    ['xh', ['xhosa', 'xho']],
+    ['yo', ['yoruba', 'yor']],
+    ['zu', ['zulu', 'zul']]
+  ].forEach(([canonical, aliases]) => {
+    MXM_LANGUAGE_ALIASES[canonical] = canonical;
+    aliases.forEach(alias => { MXM_LANGUAGE_ALIASES[alias] = canonical; });
   });
+  const canonicalLanguage = value => {
+    const key = languageKey(value);
+    if (!key) return '';
+    if (mxHas(MXM_LANGUAGE_ALIASES, key)) return MXM_LANGUAGE_ALIASES[key];
+    if (/^[a-z]{2,3}(-[a-z0-9]{2,8})+$/.test(key)) {
+      const parts = key.split('-');
+      const head = parts[0];
+      const rest = parts.slice(1);
+      if (head === 'zh' && rest.includes('yue')) return 'yue';
+      if (head === 'pt' || head === 'por') {
+        if (rest.includes('br')) return 'pt-br';
+        if (rest.includes('pt')) return 'pt-pt';
+      }
+    }
+    return key;
+  };
+  const languageBase = canon => {
+    if (!canon || !/^[a-z]{2,3}(-[a-z0-9]{2,8})+$/.test(canon)) return canon;
+    const head = canon.split('-')[0];
+    return mxHas(MXM_LANGUAGE_ALIASES, head) ? MXM_LANGUAGE_ALIASES[head] : head;
+  };
+  const getTrackLanguageProfile = (languages = trackLanguages) => {
+    const exact = new Set();
+    const base = new Set();
+    for (const value of languages) {
+      const canon = canonicalLanguage(value);
+      if (!canon || canon === 'und') continue;
+      exact.add(canon);
+      base.add(languageBase(canon));
+    }
+    const hasSpecificPtRegion = [...exact].some(tag => tag.startsWith('pt-'));
+    const hasExactPtBr = exact.has('pt-br');
+    const hasExactPtPt = exact.has('pt-pt');
+    const hasGenericPt = exact.has('pt') && !hasSpecificPtRegion;
+    return { exact, base, hasExactPtBr, hasExactPtPt, hasGenericPt, size: exact.size };
+  };
+  const rowLanguageParts = row => {
+    const whole = languageKey(row?.language);
+    if (!whole) return [];
+    if (mxHas(MXM_LANGUAGE_ALIASES, whole)) return [MXM_LANGUAGE_ALIASES[whole]];
+    return String(row.language).split(/[,;/|]/).map(canonicalLanguage).filter(Boolean);
+  };
+  const rowMatchLevel = (row, profile = getTrackLanguageProfile()) => {
+    if (!profile.size) return 0;
+    let best = 0;
+    for (const part of rowLanguageParts(row)) {
+      if (part === 'pt') {
+        if (profile.hasExactPtPt || profile.hasGenericPt) return 3;
+        if (profile.hasExactPtBr) best = Math.max(best, 2);
+        else if (profile.base.has('pt')) return 3;
+        continue;
+      }
+      if (part === 'pt-br') {
+        if (profile.hasExactPtBr) return 3;
+        if (profile.hasGenericPt) best = Math.max(best, 2);
+        continue;
+      }
+      if (profile.exact.has(part) || profile.base.has(part)) return 3;
+    }
+    return best;
+  };
+  const generalRule = row => ['', '*', 'all', 'any', 'all languages'].includes(languageKey(row.language));
+  const matchingRule = row => rowMatchLevel(row) > 0;
+  const isRegionFallbackOnly = rows => {
+    const profile = getTrackLanguageProfile();
+    if (!profile.size || !rows.length) return false;
+    return rows.every(row => !generalRule(row) && rowMatchLevel(row, profile) === 2);
+  };
+  function relevantRows(rows) {
+    const profile = getTrackLanguageProfile();
+    if (!profile.size) return rows;
+    const exact = rows.filter(row => rowMatchLevel(row, profile) === 3);
+    if (exact.length) return exact;
+    const fallback = rows.filter(row => rowMatchLevel(row, profile) === 2);
+    if (fallback.length) return fallback;
+    return rows.filter(generalRule);
+  }
 
-  // --- CSS STYLES ---
+  function permissionFor(rows) {
+    if (!rows || !rows.length) return '';
+    const flags = new Set(rows.map(row => normalizePermission(row?.permission)));
+    if (flags.has('no')) return 'no';
+    if (flags.has('ask')) return 'ask';
+    if (flags.has('no / notify')) return 'no / notify';
+    return flags.size === 1 ? [...flags][0] : '';
+  }
+
+  // Keep the role in place until the profile image actually loads.
+  function addAvatar(item, url, assistant = false) {
+    if (!url || !item) return;
+    const photo = new Image();
+    photo.alt = '';
+    photo.referrerPolicy = 'no-referrer';
+    photo.draggable = false;
+    photo.className = 'mxm-profile-photo';
+    photo.onload = () => {
+      const badge = item.querySelector('.mxm-role-icon');
+      if (!badge) return;
+      const portrait = document.createElement('span');
+      portrait.className = 'mxm-portrait';
+      if (assistant) {
+        badge.parentElement.remove();
+        const wash = photo.cloneNode();
+        wash.className = 'mxm-profile-wash';
+        item.parentElement.prepend(wash);
+      }
+      portrait.append(photo, badge);
+      item.prepend(portrait);
+    };
+    photo.src = url;
+  }
+
+  // Measure on hover so resizing the panel also updates the tooltip.
+  function enableClippedNameHint(root) {
+    root.addEventListener('pointerover', event => {
+      const name = event.target.closest('.mxm-who-name, .mxm-asst-name');
+      if (!name) return;
+      if (name.scrollWidth > name.clientWidth) name.title = name.textContent;
+      else name.removeAttribute('title');
+    });
+  }
+
+  const mxGetPermissionRows = (name) => {
+    const safeName = String(name ?? '');
+    const keyExact = safeName.toLowerCase();
+    const keyInit = normalizeName(safeName);
+    const exactRows = keyExact && mxHas(permissionData, keyExact) ? permissionData[keyExact] : null;
+    const initRows = keyInit && mxHas(permissionData, keyInit) ? permissionData[keyInit] : null;
+    const rows = (exactRows?.length ? exactRows : initRows) || [];
+    const primary = relevantRows(rows);
+    return [...primary, ...rows.filter(row => !primary.includes(row))];
+  };
+
+  const mxFormatDateTime = (date) => {
+    if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+      return { date: '—', time: '', full: '', month: 'Unknown date' };
+    }
+    const nowYear = new Date().getFullYear();
+    const dateOpts = date.getFullYear() === nowYear
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' };
+    return {
+      date: date.toLocaleDateString('en-US', dateOpts),
+      time: date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
+      full: date.toLocaleString('en-US'),
+      month: date.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+    };
+  };
+
   const STYLES = `
-      :root {
-        --mxm-cv-bg: #ffffff;
-        --mxm-cv-text: #111111;
-        --mxm-cv-text-secondary: #666666;
-        --mxm-cv-border: #ddd;
-        --mxm-cv-accent: #FC542E;
-        --mxm-cv-hover: #f4f4f4;
-        --mxm-cv-shadow: rgba(0,0,0,0.1);
-        --mxm-cv-scrollbar-thumb: #ddd;
-      }
-      
-      [data-mxm-theme="dark"] {
-        --mxm-cv-bg: #1e1e1e;
-        --mxm-cv-text: #ffffff;
-        --mxm-cv-text-secondary: #aaaaaa;
-        --mxm-cv-border: #444;
-        --mxm-cv-hover: #2a2a2a;
-        --mxm-cv-shadow: rgba(0,0,0,0.4);
-        --mxm-cv-scrollbar-thumb: #444;
-      }
+    .mxm-panel,
+    .mxm-main-btn,
+    .mxm-popup,
+    .mxm-menu,
+    .mxm-contributor-data-wrapper {
+      --mxm-cv-bg: #ffffff;
+      --mxm-cv-hover: #f1f1f4;
+      --mxm-cv-text: #222326;
+      --mxm-cv-text-secondary: #66686f;
+      --mxm-cv-border: #dedfe3;
+      --mxm-cv-accent: var(--mxm-paletteBrand100, #FC532E);
+      --mxm-cv-divider: #eaeaed;
+      --mxm-cv-well: #f7f7f9;
+      --mxm-cv-well-border: #eaeaed;
+      --mxm-cv-orange: var(--mxm-paletteBrand100, #FC532E);
+      --mxm-cv-primary-bg: var(--mxm-paletteBrand100, #FC532E);
+      --mxm-cv-ask: #905400;
+      --mxm-cv-ask-bg: #fff0d5;
+      --mxm-cv-no: #ad3434;
+      --mxm-cv-no-bg: #ffebea;
+      --mxm-cv-ok: #10724e;
+      --mxm-cv-ok-bg: #e0f6ed;
+      --mxm-cv-staff: #1e5288;
+      --mxm-cv-staff-bg: #e6f0fb;
+      --mxm-cv-unknown-bg: #f1f1f4;
+      --mxm-cv-shadow: 0 6px 15px -8px rgba(23, 23, 27, 0.16), 0 2px 4px rgba(23, 23, 27, 0.03);
+      --mxm-cv-scrollbar-thumb: #d0d2d7;
+      --mxm-cv-ease: cubic-bezier(0.22, 1, 0.36, 1);
+      color: var(--mxm-cv-text);
+      font-family: -apple-system, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
 
-      /* Animations */
-      @keyframes mxm-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-      @keyframes mxm-fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-      @keyframes mxm-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
-      @keyframes mxm-popupFadeIn { from { opacity: 0; transform: translate(-50%, -48%); } to { opacity: 1; transform: translate(-50%, -50%); } }
+    .mxm-panel[data-mxm-theme="dark"],
+    .mxm-main-btn[data-mxm-theme="dark"],
+    .mxm-popup[data-mxm-theme="dark"],
+    .mxm-menu[data-mxm-theme="dark"],
+    .mxm-contributor-data-wrapper[data-mxm-theme="dark"] {
+      --mxm-cv-bg: #1f1f1f;
+      --mxm-cv-hover: #323232;
+      --mxm-cv-text: #ffffff;
+      --mxm-cv-text-secondary: #bdbdbd;
+      --mxm-cv-border: #343434;
+      --mxm-cv-accent: var(--mxm-paletteBrand100, #FC532E);
+      --mxm-cv-divider: #303030;
+      --mxm-cv-well: #292929;
+      --mxm-cv-well-border: #343434;
+      --mxm-cv-orange: var(--mxm-paletteBrand100, #FC532E);
+      --mxm-cv-primary-bg: var(--mxm-paletteBrand100, #FC532E);
+      --mxm-cv-ask: #ffcb72;
+      --mxm-cv-ask-bg: #46351e;
+      --mxm-cv-no: #ff9d9a;
+      --mxm-cv-no-bg: #482627;
+      --mxm-cv-ok: #84e2bb;
+      --mxm-cv-ok-bg: #163d31;
+      --mxm-cv-staff: #99c8ff;
+      --mxm-cv-staff-bg: #1f3045;
+      --mxm-cv-unknown-bg: #333333;
+      --mxm-cv-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3);
+      --mxm-cv-scrollbar-thumb: #454545;
+    }
 
-      .mxm-fade-in { animation: mxm-fadeIn 0.4s ease-in-out; }
+    .mxm-panel, .mxm-panel *, .mxm-panel *::before, .mxm-panel *::after,
+    .mxm-main-btn, .mxm-popup, .mxm-popup *, .mxm-popup *::before, .mxm-popup *::after,
+    .mxm-menu, .mxm-menu *, .mxm-menu *::before, .mxm-menu *::after,
+    .mxm-contributor-data-wrapper, .mxm-contributor-data-wrapper *, .mxm-contributor-data-wrapper *::before, .mxm-contributor-data-wrapper *::after {
+      box-sizing: border-box;
+    }
 
-      /* Panel */
-      .mxm-panel {
-        position: fixed;
-        top: 100px;
-        right: 20px;
-        max-height: 70vh;
-        overflow-y: auto !important;
-        background: var(--mxm-cv-bg);
-        color: var(--mxm-cv-text);
-        font-family: 'Helvetica Neue', sans-serif;
-        font-size: 14px;
-        border: 1px solid var(--mxm-cv-border);
-        border-radius: 10px;
-        padding: 1.2em;
-        box-shadow: 0 8px 16px var(--mxm-cv-shadow);
-        display: none;
-        z-index: 9999999 !important;
-        pointer-events: auto !important;
-      }
-      .mxm-panel::-webkit-scrollbar { width: 6px; }
-      .mxm-panel::-webkit-scrollbar-thumb { background-color: var(--mxm-cv-scrollbar-thumb); border-radius: 8px; }
-      .mxm-panel::-webkit-scrollbar-track { background-color: transparent; }
-      
-      .mxm-panel.resizable-left { cursor: ew-resize; }
+    @keyframes mxm-fadeIn {
+      from { opacity: 0; transform: translateY(6px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes mxm-bounce {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-4px); }
+    }
 
-      /* Buttons & Controls */
-      .mxm-btn-icon {
-        cursor: pointer;
-        border: none;
-        background: transparent;
-        color: var(--mxm-cv-text);
-        transition: transform 0.2s ease;
-      }
-      .mxm-btn-icon:hover { transform: scale(1.1); }
-      
-      .mxm-main-btn {
-        position: fixed;
-        bottom: 80px;
-        right: 20px;
-        width: 40px;
-        height: 40px;
-        background-color: var(--mxm-cv-hover);
-        color: var(--mxm-cv-text);
-        font-size: 18px;
-        border: 1px solid var(--mxm-cv-border);
-        border-radius: 8px;
-        box-shadow: 0 2px 8px rgba(0,0,0,0.1);
-        cursor: pointer;
-        z-index: 99999;
-        display: none;
-        transition: all 0.2s ease;
-      }
-      .mxm-main-btn:hover { transform: scale(1.05); background: var(--mxm-cv-border); }
+    .mxm-fade-in {
+      animation: mxm-fadeIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
 
-      .mxm-theme-toggle {
-        position: absolute;
-        top: 10px;
-        right: 34px;
-        font-size: 14px;
-        z-index: 100000;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 24px;
-        height: 24px;
-      }
+    /* Shared inline icon */
+    .mxm-icon {
+      display: inline-block;
+      width: 17px;
+      height: 17px;
+      flex: none;
+      vertical-align: middle;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
 
+    /* Panel */
+    .mxm-panel {
+      position: fixed;
+      /* Keep the launcher reachable even in shorter desktop windows. */
+      --mxm-panel-top: clamp(12px, calc(100vh - 460px), 72px);
+      top: var(--mxm-panel-top);
+      right: 20px;
+      max-width: calc(100vw - 32px);
+      max-height: min(76vh, calc(100vh - var(--mxm-panel-top) - 132px));
+      overscroll-behavior: contain;
+      overflow-y: auto !important;
+      overflow-x: hidden;
+      background: var(--mxm-cv-bg);
+      color: var(--mxm-cv-text);
+      font-size: 14px;
+      line-height: 1.4;
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 17px;
+      padding: 16px;
+      box-shadow: var(--mxm-cv-shadow);
+      display: none;
+      z-index: 9999999 !important;
+      pointer-events: auto !important;
+      transform-origin: top right;
+      scrollbar-width: thin;
+      scrollbar-color: var(--mxm-cv-scrollbar-thumb) transparent;
+    }
+    .mxm-panel::-webkit-scrollbar { width: 6px; }
+    .mxm-panel::-webkit-scrollbar-thumb { background-color: var(--mxm-cv-scrollbar-thumb); border-radius: 8px; }
+    .mxm-panel::-webkit-scrollbar-track { background: transparent; }
+    .mxm-panel.resizable-left { cursor: ew-resize; user-select: none; }
 
-      /* Contributors List */
-      .mxm-contributor-entry {
-        margin-bottom: 12px;
-        padding: 6px 4px;
-      }
-      .mxm-role-icon {
-        width: 16px;
-        height: 16px;
-        vertical-align: middle;
-        margin-right: 5px;
-        border-radius: 3px;
-      }
-      .mxm-lock-icon { font-size: 14px; margin-right: 4px; vertical-align: middle; }
-      
-      .mxm-most-recent {
-        background: var(--mxm-cv-hover);
-        border-radius: 8px;
-        padding: 12px;
-        margin-bottom: 16px;
-        border: 1px solid var(--mxm-cv-border);
-      }
-      
-      .mxm-load-more {
-        width: 100%;
-        padding: 10px;
-        margin-top: 16px;
-        background: var(--mxm-cv-hover);
-        border: 1px solid var(--mxm-cv-border);
-        border-radius: 8px;
-        color: var(--mxm-cv-text);
-        cursor: pointer;
-        font-size: 14px;
-        transition: all 0.2s ease;
-      }
-      .mxm-load-more:hover { background: var(--mxm-cv-border); }
+    .mxm-resize-handle {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 10px;
+      height: 100%;
+      cursor: ew-resize;
+      z-index: 10;
+      background: transparent;
+    }
 
-      /* Links & Text */
-      .mxm-link {
-        color: var(--mxm-cv-text);
-        text-decoration: none;
-        font-size: 16px;
-        margin-right: 10px;
-        transition: color 0.2s ease;
-      }
-      .mxm-link:hover { color: #4EA9FF; }
-      
-      .mxm-text-secondary { color: var(--mxm-cv-text-secondary); }
-      .mxm-month-header {
-        color: var(--mxm-cv-text-secondary);
-        font-size: 1em;
-        font-weight: 600;
-        margin: 20px 0 12px 0;
-        padding: 4px 0;
-        border-bottom: 1px solid var(--mxm-cv-border);
-        letter-spacing: 0.5px;
-      }
+    /* Header & Controls */
+    .mxm-panel-header {
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      background: var(--mxm-cv-bg);
+      margin: 0 -16px;
+      padding: 16px 16px 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .mxm-panel-header .mxm-field {
+      order: 1;
+      flex-basis: 100%;
+      margin: 4px 0 0;
+    }
+    .mxm-panel { container-type: inline-size; padding-top: 0; scroll-padding-top: 104px; overflow-anchor: none; }
+    .mxm-panel-title {
+      margin: 0;
+      font-size: 16px;
+      font-family: gordita-bold, -apple-system, system-ui, sans-serif;
+      font-weight: 400;
+      letter-spacing: normal;
+      line-height: 1.3;
+      color: var(--mxm-cv-text);
+    }
+    .mxm-refresh-indicator {
+      margin-left: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0;
+      color: var(--mxm-cv-orange);
+    }
+    .mxm-header-controls {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex: none;
+      z-index: 100000;
+    }
+    .mxm-btn-icon {
+      width: 29px;
+      height: 29px;
+      padding: 0;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--mxm-cv-text-secondary);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      flex: none;
+      font: inherit;
+      transition: background-color 150ms ease, color 150ms ease, transform 140ms var(--mxm-cv-ease, cubic-bezier(0.22, 1, 0.36, 1));
+    }
+    .mxm-btn-icon:hover {
+      background: var(--mxm-cv-hover);
+      color: var(--mxm-cv-text);
+    }
+    .mxm-btn-icon:active {
+      transform: scale(0.94);
+    }
+    .mxm-theme-toggle {
+      margin: 0;
+    }
 
-      /* Dropdowns */
-      .mxm-dropdown-content {
-        margin-top: 6px;
-        padding: 6px 10px;
-        background: rgba(255,255,255,0.05);
-        border-radius: 6px;
-        font-size: 13px;
-        color: inherit;
-        display: none;
-      }
-      .mxm-dropdown-toggle {
-        margin-left: 8px;
-        font-size: 13px;
-        cursor: pointer;
-        color: #aaa;
-        transition: transform 0.3s ease;
-      }
-      .mxm-dropdown-toggle.rotated { transform: rotate(180deg); }
+    /* Launcher */
+    .mxm-main-btn {
+      position: fixed;
+      bottom: 80px;
+      right: 20px;
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      background: var(--mxm-cv-well);
+      color: var(--mxm-cv-text);
+      font-size: 18px;
+      line-height: 38px;
+      text-align: center;
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 9px;
+      box-shadow: var(--mxm-cv-shadow);
+      cursor: pointer;
+      z-index: 99999;
+      display: none;
+      transition: background-color 150ms ease, border-color 150ms ease, transform 140ms var(--mxm-cv-ease);
+    }
+    .mxm-main-btn:hover {
+      background: var(--mxm-cv-hover);
+      transform: translateY(-1px);
+    }
+    .mxm-main-btn:active {
+      transform: scale(0.95);
+    }
 
-      /* Error / Info Cards */
-      .mxm-info-card {
-        margin-top: 16px;
-        padding: 16px;
-        background: var(--mxm-cv-hover);
-        border-radius: 8px;
-        border-left-width: 4px;
-        border-left-style: solid;
-        box-shadow: 0 2px 6px rgba(0,0,0,0.05);
-      }
-      .mxm-info-header {
-        font-weight: 600;
-        color: var(--mxm-cv-text);
-        margin-bottom: 8px;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 15px;
-      }
-      .mxm-info-body {
-        color: var(--mxm-cv-text-secondary);
-        font-size: 13px;
-        line-height: 1.5;
-      }
-      .mxm-info-list { margin: 0; padding-left: 20px; }
-      
-      /* Popup */
-      .mxm-popup {
-        position: fixed;
-        top: 50%;
-        left: 50%;
-        transform: translate(-50%, -50%);
-        background: var(--mxm-cv-bg);
-        border: 1px solid var(--mxm-cv-border);
-        border-radius: 12px;
-        padding: 28px;
-        z-index: 1000000;
-        box-shadow: 0 8px 32px rgba(0,0,0,0.2);
-        max-width: 420px;
-        width: 90%;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif;
-        animation: mxm-popupFadeIn 0.3s ease-out;
-      }
-      
-      .mxm-popup-btn {
-        padding: 12px 24px;
-        border-radius: 8px;
-        cursor: pointer;
-        font-size: 14px;
-        font-weight: 500;
-        min-width: 120px;
-        transition: all 0.2s ease;
-      }
-      .mxm-popup-btn-secondary {
-        border: 1px solid var(--mxm-cv-border);
-        background: var(--mxm-cv-hover);
-        color: var(--mxm-cv-text);
-      }
-      .mxm-popup-btn-secondary:hover { transform: translateY(-1px); box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
-      .mxm-popup-btn-primary {
-        border: none;
-        background: var(--mxm-cv-accent);
-        color: white;
-      }
-      .mxm-popup-btn-primary:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(252, 84, 46, 0.3); }
+    /* Focus rings scoped to extension roots */
+    .mxm-panel :is(button, a):focus-visible,
+    .mxm-main-btn:focus-visible,
+    .mxm-popup :is(button, a):focus-visible,
+    .mxm-menu :is(button, a):focus-visible,
+    .mxm-contributor-data-wrapper :is(button, a):focus-visible {
+      outline: 2px solid var(--mxm-cv-accent);
+      outline-offset: 2px;
+    }
 
-      /* Popup Minimal Info */
-      .mxm-popup-info {
-        background: transparent;
-        border: none;
-        padding: 0;
-        margin-top: 12px;
-        width: 100%;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        text-align: left;
-      }
-      .mxm-popup-btn-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 32px;
-        height: 32px;
-        border: none;
-        background: transparent;
-        color: var(--mxm-cv-text);
-        font-size: 20px;
-        cursor: pointer;
-        text-decoration: none !important; /* Remove underline */
-        transition: color 0.2s ease;
-      }
-      .mxm-popup-btn-icon:hover {
-        transform: none; /* No scaling */
-        color: var(--mxm-cv-accent); /* Orange on hover */
-      }
+    /* Most Recent Well */
+    .mxm-most-recent {
+      padding: 9px 11px;
+      background: var(--mxm-cv-well);
+      border-radius: 9px;
+    }
+    .mxm-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .mxm-eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--mxm-cv-text-secondary);
+      white-space: nowrap;
+    }
+    .mxm-eyebrow .mxm-icon {
+      width: 15px;
+      height: 15px;
+      color: var(--mxm-cv-orange);
+    }
+    .mxm-most-recent .mxm-line + .mxm-item {
+      margin-top: 5px;
+    }
 
-      /* Loading */
-      .mxm-loading-dots { display: inline-flex; align-items: center; gap: 4px; }
-      .mxm-loading-dots span {
-        width: 6px;
-        height: 6px;
-        background: var(--mxm-cv-accent);
-        border-radius: 50%;
-        animation: mxm-bounce 0.6s infinite;
-      }
-      .mxm-loading-dots span:nth-child(2) { animation-delay: 0.2s; }
-      .mxm-loading-dots span:nth-child(3) { animation-delay: 0.4s; }
+    /* Status Pills */
+    .mxm-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 15px;
+      padding: 4px 8px;
+      border-radius: 7px;
+      white-space: nowrap;
+      flex: none;
+    }
+    .mxm-status .mxm-icon {
+      width: 14px;
+      height: 14px;
+    }
+    .mxm-status-ask { color: var(--mxm-cv-ask); background: var(--mxm-cv-ask-bg); }
+    .mxm-status-notify { color: var(--mxm-cv-ask); background: var(--mxm-cv-ask-bg); }
+    .mxm-status-no { color: var(--mxm-cv-no); background: var(--mxm-cv-no-bg); }
+    .mxm-status-yes { color: var(--mxm-cv-ok); background: var(--mxm-cv-ok-bg); }
+    .mxm-status-staff { color: var(--mxm-cv-staff); background: var(--mxm-cv-staff-bg); }
+    .mxm-status-unknown { color: var(--mxm-cv-text-secondary); background: var(--mxm-cv-unknown-bg); }
 
-      /* Context Menu */
-      .mxm-context-menu {
-        position: fixed;
-        background: var(--mxm-cv-bg);
-        border: 1px solid var(--mxm-cv-border);
-        border-radius: 8px;
-        padding: 6px 0;
-        box-shadow: 0 4px 12px var(--mxm-cv-shadow);
-        z-index: 1000000;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif;
-        min-width: 180px;
-      }
-      .mxm-context-item {
-        padding: 8px 16px;
-        cursor: pointer;
-        color: var(--mxm-cv-text);
-        font-size: 13px;
-        transition: all 0.2s ease;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-      .mxm-context-item:hover {
-        background: var(--mxm-cv-hover);
-        transform: translateX(2px);
-      }
-      
-      @keyframes mxm-pulse {
-        0% { transform: scale(1); }
-        50% { transform: scale(1.15); }
-        100% { transform: scale(1); }
-      }
-      .mxm-popup-emoji { display: inline-block; animation: mxm-pulse 2s infinite ease-in-out; }
+    /* Contributor Rows */
+    .mxm-contributor-entry {
+      padding: 11px 2px;
+    }
+    .mxm-contributor-entry + .mxm-contributor-entry {
+      border-top: 1px solid var(--mxm-cv-divider);
+    }
+    .mxm-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .mxm-item-main {
+      min-width: 0;
+      flex: 1;
+    }
+    .mxm-who {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      max-width: 100%;
+      padding: 0;
+      border: 0;
+      background: none;
+      color: var(--mxm-cv-text);
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: normal;
+      line-height: 1.35;
+      text-align: left;
+      transition: color 150ms ease, transform 140ms var(--mxm-cv-ease);
+    }
+    .mxm-who-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    button.mxm-who {
+      cursor: pointer;
+    }
+    button.mxm-who:hover,
+    button.mxm-who:hover .mxm-icon-down {
+      color: var(--mxm-cv-orange);
+    }
+    button.mxm-who:active {
+      transform: scale(0.985);
+    }
+    .mxm-role-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 17px;
+      height: 17px;
+      flex: none;
+      object-fit: contain;
+      border-radius: 3px;
+      font-size: 15px;
+      line-height: 1;
+    }
+    .mxm-portrait {
+      position: relative;
+      flex: none;
+      width: 28px;
+      height: 28px;
+    }
+    .mxm-portrait .mxm-profile-photo {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      object-fit: cover;
+    }
+    .mxm-portrait > .mxm-role-icon {
+      position: absolute;
+      right: -4px;
+      bottom: -3px;
+      width: 17px;
+      height: 17px;
+      font-size: 12px;
+      padding: 2px;
+      border-radius: 50%;
+      background: var(--mxm-cv-well);
+    }
+    .mxm-most-recent .mxm-portrait + .mxm-item-main .mxm-meta { margin-left: 0; }
+    .mxm-who .mxm-icon-down {
+      width: 15px;
+      height: 15px;
+      color: var(--mxm-cv-text-secondary);
+      stroke-width: 2;
+      transition: transform 180ms var(--mxm-cv-ease), color 150ms ease;
+    }
+    .mxm-who[aria-expanded="true"] .mxm-icon-down {
+      transform: rotate(180deg);
+    }
+    .mxm-most-recent .mxm-who {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: normal;
+    }
+    .mxm-most-recent .mxm-who .mxm-role-icon {
+      width: 19px;
+      height: 19px;
+      font-size: 17px;
+    }
+    .mxm-meta {
+      margin: 3px 0 0 24px;
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--mxm-cv-text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mxm-most-recent .mxm-meta {
+      margin-left: 26px;
+    }
+    .mxm-date {
+      flex: none;
+      font-size: 12px;
+      font-weight: 510;
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+      color: var(--mxm-cv-text);
+      white-space: nowrap;
+    }
+    .mxm-date span {
+      display: block;
+      margin-top: 3px;
+      font-size: 11.5px;
+      font-weight: 400;
+      color: var(--mxm-cv-text-secondary);
+    }
+    .mxm-month-header {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      margin: 19px 0 4px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--mxm-cv-text-secondary);
+      white-space: nowrap;
+    }
+    .mxm-month-header::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--mxm-cv-divider);
+    }
 
-      /* Resize Handle */
-      .mxm-resize-handle {
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 12px;
-        height: 100%;
-        cursor: ew-resize;
-        z-index: 10;
-        background: transparent;
+    /* Animated Disclosure */
+    .mxm-disclosure {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      visibility: hidden;
+      transition: grid-template-rows 180ms var(--mxm-cv-ease), opacity 160ms ease, visibility 0s linear 180ms;
+    }
+    .mxm-disclosure.is-open {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      visibility: visible;
+      transition: grid-template-rows 180ms var(--mxm-cv-ease), opacity 160ms ease, visibility 0s;
+    }
+    .mxm-disclosure-inner {
+      overflow: hidden;
+      min-height: 0;
+    }
+    .mxm-details {
+      padding: 9px 11px;
+      margin-top: 8px;
+      background: var(--mxm-cv-well);
+      border-radius: 9px;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .mxm-detail-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .mxm-detail-line > span:first-child {
+      color: var(--mxm-cv-text-secondary);
+    }
+    .mxm-detail-line strong {
+      font-weight: 600;
+      text-align: right;
+      overflow-wrap: anywhere;
+    }
+    .mxm-detail-note {
+      margin: 7px 0 12px;
+      color: var(--mxm-cv-text);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .mxm-detail-divider {
+      border: 0;
+      border-top: 1px solid var(--mxm-cv-divider);
+      margin: 12px 0;
+    }
+
+    /* Contact Links */
+    .mxm-links {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .mxm-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 10px;
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 9px;
+      background: var(--mxm-cv-bg);
+      color: var(--mxm-cv-text);
+      font-size: 12px;
+      font-weight: 550;
+      line-height: 1.2;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 140ms var(--mxm-cv-ease);
+    }
+    .mxm-link:hover {
+      background: var(--mxm-cv-hover);
+      color: var(--mxm-cv-text);
+    }
+    .mxm-link:active {
+      transform: scale(0.975);
+    }
+    .mxm-link .mxm-icon {
+      width: 15px;
+      height: 15px;
+    }
+    .mxm-link .mxm-icon-arrow {
+      width: 12px;
+      height: 12px;
+      color: var(--mxm-cv-text-secondary);
+    }
+
+    /* Load More */
+    .mxm-load-more {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      width: 100%;
+      height: 36px;
+      margin-top: 12px;
+      padding: 0 12px;
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 9px;
+      background: var(--mxm-cv-bg);
+      color: var(--mxm-cv-text);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease, transform 140ms var(--mxm-cv-ease);
+    }
+    .mxm-load-more:hover {
+      background: var(--mxm-cv-hover);
+    }
+    .mxm-load-more:active {
+      transform: scale(0.985);
+    }
+    .mxm-load-more span {
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--mxm-cv-text-secondary);
+    }
+
+    .mxm-most-recent .mxm-details {
+      padding: 8px 0 0;
+      border-radius: 0;
+      border-top: 1px solid var(--mxm-cv-border);
+    }
+    .mxm-panel .mxm-detail-note { margin: 5px 0 8px; }
+    .mxm-panel .mxm-detail-note:last-child { margin-bottom: 0; }
+    .mxm-note-label { display: block; text-align: left; font-weight: 400; margin-bottom: 2px; color: var(--mxm-cv-text-secondary); }
+    .mxm-panel .mxm-detail-line { margin: 0; }
+    .mxm-panel .mxm-detail-line strong { text-align: left; }
+    .mxm-panel .mxm-summary {
+      margin: 13px 0 1px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--mxm-cv-text-secondary);
+    }
+    .mxm-cache-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 0 0 10px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--mxm-cv-border);
+      background: var(--mxm-cv-ask-bg);
+      color: var(--mxm-cv-ask);
+      font-size: 12px;
+      line-height: 1.35;
+    }
+    .mxm-cache-banner.is-error {
+      background: var(--mxm-cv-no-bg);
+      color: var(--mxm-cv-no);
+    }
+    .mxm-cache-banner-text {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .mxm-cache-banner-btn {
+      flex: none;
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1.2;
+      padding: 5px 9px;
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 7px;
+      background: var(--mxm-cv-bg);
+      color: var(--mxm-cv-text);
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+    .mxm-cache-banner-btn:hover:not(:disabled) {
+      background: var(--mxm-cv-hover);
+      border-color: var(--mxm-cv-accent);
+    }
+    .mxm-cache-banner-btn:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+    .mxm-cache-note {
+      margin: 8px 0 0;
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--mxm-cv-text-secondary);
+    }
+    .mxm-popup .mxm-cache-note {
+      margin: 10px 0 0;
+    }
+    .mxm-panel .mxm-field, .mxm-popup .mxm-field {
+      display: block;
+      width: 100%;
+      background: var(--mxm-cv-well);
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 8px;
+      color: var(--mxm-cv-text);
+      padding: 8px 10px;
+      font: inherit;
+      font-size: 14px;
+      margin-bottom: 10px;
+      user-select: text;
+    }
+    .mxm-field:focus { outline: 2px solid var(--mxm-cv-accent); outline-offset: 1px; }
+    .mxm-panel [hidden] { display: none !important; }
+    .mxm-panel .mxm-search-toggle[aria-expanded=true] { color: var(--mxm-cv-accent); }
+    .mxm-panel .mxm-search-tools {
+      order: 1;
+      flex-basis: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 4px;
+    }
+    .mxm-panel .mxm-search-tools .mxm-field {
+      order: 0;
+      flex-basis: auto;
+      margin: 0;
+    }
+    .mxm-panel:has(.mxm-search-tools:not([hidden])) {
+      scroll-padding-top: 144px;
+    }
+    .mxm-panel .mxm-filter-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .mxm-panel .mxm-filter-chip,
+    .mxm-panel .mxm-filter-clear {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 28px;
+      padding: 0 9px;
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 7px;
+      background: var(--mxm-cv-bg);
+      color: var(--mxm-cv-text-secondary);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 550;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms var(--mxm-cv-ease);
+    }
+    .mxm-panel .mxm-filter-chip:hover,
+    .mxm-panel .mxm-filter-clear:hover {
+      background: var(--mxm-cv-hover);
+      color: var(--mxm-cv-text);
+    }
+    .mxm-panel .mxm-filter-chip:active,
+    .mxm-panel .mxm-filter-clear:active {
+      transform: scale(0.96);
+    }
+    .mxm-panel .mxm-filter-chip[aria-pressed="true"],
+    .mxm-panel .mxm-filter-chip[aria-pressed="true"]:hover {
+      background: color-mix(in srgb, var(--mxm-cv-accent) 13%, var(--mxm-cv-bg));
+      border-color: color-mix(in srgb, var(--mxm-cv-accent) 65%, var(--mxm-cv-border));
+      color: var(--mxm-cv-text);
+    }
+    .mxm-panel .mxm-filter-chip[aria-pressed="true"]:hover {
+      opacity: 0.9;
+    }
+    .mxm-panel .mxm-filter-clear {
+      border-color: transparent;
+      background: transparent;
+      padding: 0 6px;
+    }
+    .mxm-state { padding: 12px 0 0; text-align: center; }
+    .mxm-state > .mxm-icon { width: 22px; height: 22px; color: var(--mxm-cv-text-secondary); }
+    .mxm-state h3 { color: inherit; font: 600 15px/20px system-ui,sans-serif; margin: 7px 0 5px; }
+    .mxm-state p, .mxm-name-help { color: var(--mxm-cv-text-secondary); font-size: 13px; line-height: 1.5; margin: 0 0 13px; }
+    .mxm-state .mxm-links { justify-content: center; }
+    .mxm-tech {
+      margin-top: 16px;
+      background: var(--mxm-cv-well);
+      border-radius: 14px;
+      text-align: left;
+      font-size: 12px;
+    }
+    .mxm-tech-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 12px 14px;
+      border: none;
+      border-radius: inherit;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mxm-tech-toggle .mxm-icon { transition: transform 180ms ease; }
+    .mxm-tech-toggle[aria-expanded="true"] .mxm-icon { transform: rotate(180deg); }
+    .mxm-tech-body { padding: 0 14px 14px; }
+    .mxm-tech dl {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 7px 14px;
+      border-top: 1px solid var(--mxm-cv-border);
+      padding-top: 11px;
+      margin: 0 0 12px;
+      user-select: text;
+    }
+    .mxm-tech dt { font-weight: 600; }
+    .mxm-tech dd { margin: 0; overflow-wrap: anywhere; color: var(--mxm-cv-text-secondary); }
+    dialog.mxm-popup.mxm-name { margin: 0; color: var(--mxm-cv-text); background: var(--mxm-cv-bg); }
+    dialog.mxm-name::backdrop { background: rgb(0 0 0 / 55%); }
+    .mxm-name .mxm-popup-btn:disabled { opacity: .45; cursor: default; }
+    .mxm-name [hidden] { display: none !important; }
+    .mxm-name label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
+    .mxm-name .mxm-popup-title { margin-top: 0; }
+    .mxm-name .mxm-popup-actions { flex-wrap: wrap; }
+    .mxm-name .mxm-popup-btn { min-width: 75px; padding-inline: 9px; }
+    dialog.mxm-name .mxm-field { margin-bottom: 0; }
+    .mxm-name [hidden] { display: none !important; }
+    .mxm-name-detected {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+      padding: 7px 9px;
+      border: 1px solid var(--mxm-ctl-divider, var(--mxm-cv-border));
+      border-radius: 8px;
+      background: var(--mxm-ctl-well, var(--mxm-cv-well));
+      font-size: 12px;
+      line-height: 1.35;
+      color: var(--mxm-cv-text-secondary);
+    }
+    .mxm-name-detected-text { min-width: 0; overflow-wrap: anywhere; }
+    .mxm-name-detected-text strong { color: var(--mxm-cv-text); font-weight: 600; }
+    .mxm-name-use {
+      flex: none;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.2;
+      padding: 5px 9px;
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 6px;
+      background: var(--mxm-cv-bg);
+      color: var(--mxm-cv-text);
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease;
+    }
+    .mxm-name-use:hover {
+      background: var(--mxm-cv-hover);
+      border-color: var(--mxm-cv-accent);
+    }
+    .mxm-name-note {
+      margin: 8px 0 0;
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--mxm-cv-text-secondary);
+    }
+
+    /* Loading */
+    .mxm-loading-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .mxm-loading-dots span {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--mxm-cv-accent);
+      animation: mxm-bounce 0.6s infinite;
+    }
+    .mxm-loading-dots span:nth-child(2) { animation-delay: 0.15s; }
+    .mxm-loading-dots span:nth-child(3) { animation-delay: 0.3s; }
+
+    /* Shared Popup/Menu Base */
+    .mxm-popup,
+    .mxm-menu {
+      background: var(--mxm-cv-bg);
+      border: 1px solid var(--mxm-cv-border);
+      box-shadow: var(--mxm-cv-shadow);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .mxm-fade-in,
+      .mxm-panel .mxm-disclosure,
+      .mxm-panel .mxm-who,
+      .mxm-panel .mxm-who .mxm-icon-down,
+      .mxm-panel .mxm-tech-toggle,
+      .mxm-panel .mxm-tech-toggle .mxm-icon,
+      .mxm-panel .mxm-load-more,
+      .mxm-panel .mxm-link,
+      .mxm-panel .mxm-filter-chip,
+      .mxm-panel .mxm-filter-clear,
+      .mxm-panel .mxm-loading-dots span,
+      .mxm-btn-icon,
+      .mxm-main-btn,
+      .mxm-popup .mxm-link,
+      .mxm-name-use,
+      .mxm-cache-banner-btn,
+      .mxm-contributor-data-wrapper .mxm-link {
+        animation: none !important;
+        transition: none !important;
       }
-      
-      /* Contact Card Design */
-      .mxm-contact-card {
-        background: transparent;
-        padding: 4px 8px;
-        width: 100%;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        margin-top: 8px;
-        text-align: left;
-      }
-      .mxm-contact-row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-      .mxm-contact-icon {
-        color: var(--mxm-cv-accent);
-        font-size: 14px;
-        width: 16px;
-        text-align: center;
-      }
-      .mxm-contact-content {
-        flex: 1;
-        font-size: 13px;
-        color: var(--mxm-cv-text);
-        display: flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .mxm-contact-label {
-        font-size: 11px;
-        text-transform: uppercase;
-        color: var(--mxm-cv-text-secondary);
-        font-weight: 700;
-        margin-right: 4px;
-      }
-      .mxm-contact-value {
-        font-weight: 500;
-      }
-      
-      /* Detailed Actions */
-      .mxm-contact-actions {
-        display: flex;
-        justify-content: center;
-        gap: 12px;
-        margin-top: 6px;
-        padding-top: 8px;
-        border-top: 1px solid var(--mxm-cv-border);
-      }
-      .mxm-contact-btn {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 32px;
-        height: 32px;
-        border-radius: 6px;
-        background: var(--mxm-cv-bg);
-        color: var(--mxm-cv-text);
-        font-size: 16px;
-        text-decoration: none;
-        transition: all 0.2s ease;
-        border: 1px solid var(--mxm-cv-border);
-      }
-      .mxm-contact-btn:hover {
-        background: var(--mxm-cv-hover);
-        color: var(--mxm-cv-accent);
-        transform: translateY(-1px);
-        box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-      }
-    `;
+    }
+  `;
 
   const injectStyles = () => {
+    if (document.getElementById('mxm-cv-styles')) return;
     const styleEl = document.createElement('style');
-    styleEl.textContent = STYLES.replace('.mxm-link:hover { color: #4EA9FF; }', '.mxm-link:hover { color: var(--mxm-cv-accent); }');
+    styleEl.id = 'mxm-cv-styles';
+    styleEl.textContent = STYLES;
     document.head.appendChild(styleEl);
   };
   injectStyles();
 
-  const fontAwesome = document.createElement('link');
-  fontAwesome.rel = 'stylesheet';
-  fontAwesome.href = 'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css';
-  document.head.appendChild(fontAwesome);
-
-
-  // Get saved panel width or use default
-  // Get saved panel width or use default
-  const savedWidth = localStorage.getItem('mxmPanelWidth');
-  const panelWidth = savedWidth ? Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, parseInt(savedWidth))) : 360;
+  // Saved panel width or 360px default
+  const getMaxPanelWidth = () => Math.max(MIN_WIDTH, Math.floor(window.innerWidth / 2));
+  const savedWidth = parseInt(localStorage.getItem('mxmPanelWidth') || '', 10);
+  const panelWidth = Number.isFinite(savedWidth)
+    ? Math.max(MIN_WIDTH, Math.min(getMaxPanelWidth(), savedWidth))
+    : 360;
 
   const panel = document.createElement('div');
   panel.className = 'mxm-panel';
+  enableClippedNameHint(panel);
   panel.style.width = `${panelWidth}px`;
   const resizeHandle = document.createElement('div');
   resizeHandle.className = 'mxm-resize-handle';
   panel.appendChild(resizeHandle);
   document.body.appendChild(panel);
 
-
   const button = document.createElement('button');
-  button.innerHTML = '👥';
+  button.type = 'button';
+  button.textContent = '👥';
   button.title = 'View Contributors';
+  button.setAttribute('aria-label', 'View Contributors');
   button.className = 'mxm-main-btn';
   document.body.appendChild(button);
 
   const themeToggle = document.createElement('button');
-  themeToggle.textContent = '🌗';
+  themeToggle.type = 'button';
   themeToggle.className = 'mxm-theme-toggle mxm-btn-icon';
 
-
-  // List of elements that need theme attributes
   const themeElements = [panel, button];
+
+  const syncThemeToggle = () => {
+    const label = isDark ? 'Switch to light theme' : 'Switch to dark theme';
+    themeToggle.innerHTML = mxIcon(isDark ? 'sun' : 'moon');
+    themeToggle.title = label;
+    themeToggle.setAttribute('aria-label', label);
+  };
 
   const setElementTheme = (el, dark) => {
     if (el) el.setAttribute('data-mxm-theme', dark ? 'dark' : 'light');
@@ -636,2058 +1757,2744 @@
     isDark = !isDark;
     localStorage.setItem('mxmTheme', isDark ? 'dark' : 'light');
     debugLog('Theme updated:', { isDark });
-    themeElements.forEach(el => setElementTheme(el, isDark));
+    themeElements.forEach((el) => setElementTheme(el, isDark));
+    syncThemeToggle();
   };
 
   const applyTheme = () => {
     debugLog('Applying initial theme:', { isDark });
-    themeElements.forEach(el => setElementTheme(el, isDark));
+    themeElements.forEach((el) => setElementTheme(el, isDark));
+    syncThemeToggle();
   };
 
-  // Call applyTheme when the script starts
   applyTheme();
 
-  // Simple resize functionality
+  // Resize from left edge
   const startResize = (e) => {
+    if (e.button !== 0) return;
     const rect = panel.getBoundingClientRect();
     const clickX = e.clientX - rect.left;
-
-    if (clickX <= 10) {
+    if (clickX >= 0 && clickX <= 10) {
       e.preventDefault();
       isResizing = true;
       startX = e.clientX;
-      startWidth = parseInt(panel.style.width);
+      startWidth = parseInt(panel.style.width, 10) || Math.round(rect.width) || 360;
       panel.classList.add('resizable-left');
     }
   };
 
   const doResize = (e) => {
     if (!isResizing) return;
-
     const deltaX = startX - e.clientX;
-    const newWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, startWidth + deltaX));
+    const newWidth = Math.max(MIN_WIDTH, Math.min(getMaxPanelWidth(), startWidth + deltaX));
     panel.style.width = `${newWidth}px`;
   };
 
   const stopResize = () => {
     if (isResizing) {
-      const finalWidth = parseInt(panel.style.width);
-      localStorage.setItem('mxmPanelWidth', finalWidth.toString());
+      const finalWidth = parseInt(panel.style.width, 10);
+      if (Number.isFinite(finalWidth)) {
+        localStorage.setItem('mxmPanelWidth', String(finalWidth));
+      }
     }
     isResizing = false;
     panel.classList.remove('resizable-left');
   };
 
-  // Add resize event listeners directly to panel
-  // Add resize event listeners directly to panel
   panel.addEventListener('mousedown', startResize);
   document.addEventListener('mousemove', doResize);
   document.addEventListener('mouseup', stopResize);
 
-  // Prevent clicks inside panel from closing it (if click-outside logic is active)
   panel.onclick = (e) => {
     e.stopPropagation();
   };
 
   themeToggle.onclick = updateTheme;
 
-  const renderDropdown = (entries = []) => {
+  const renderDropdown = (entries = [], showStatus = true) => {
     const el = document.createElement('div');
-    el.className = 'mxm-dropdown-content mxm-fade-in';
-    entries.forEach((entry, i) => {
-      const [icon, label] = lockDisplay[entry.permission] || ['🔒', '—'];
-      el.innerHTML += `
-          <div><b>Language:</b> ${entry.language || '—'}</div>
-          <div><b>Permission:</b> ${label}</div>
-          <div><b>Note:</b> ${entry.note || '—'}</div>
-          <div style="margin-top:6px;">
-          ${entry.musixmatch_link ? `<a href="${entry.musixmatch_link}" target="_blank" class="mxm-link"><i class="fas fa-user-circle"></i></a>` : ''}
-          ${entry.slack_link ? `<a href="${entry.slack_link}" target="_blank" class="mxm-link"><i class="fab fa-slack"></i></a>` : ''}
-          </div>
-          ${i < entries.length - 1 ? '<hr style="border-color:var(--mxm-cv-border);">' : ''}
-        `;
-    });
+    el.className = 'mxm-dropdown-content mxm-details';
+    el.innerHTML = entries.map((entry, i) => {
+      const language = entry?.language ? String(entry.language) : 'Language unspecified';
+      const note = String(entry?.note ?? '').trim();
+      const contacts = mxContacts(entry);
+      return `
+        <div class="mxm-detail-line"><strong>${mxEscape(language)}</strong>${showStatus ? mxStatus(entry?.permission) : ''}</div>
+        ${note ? `<p class="mxm-detail-note"><span class="mxm-note-label">Note</span>${mxEscape(note)}</p>` : ''}
+        ${contacts}
+        ${i < entries.length - 1 ? '<hr class="mxm-detail-divider">' : ''}
+      `;
+    }).join('');
     return el;
+  };
+
+  const attachDisclosure = (container, toggleBtn, contentEl) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'mxm-disclosure';
+    wrap.inert = true;
+    wrap.setAttribute('aria-hidden', 'true');
+    const inner = document.createElement('div');
+    inner.className = 'mxm-disclosure-inner';
+    inner.appendChild(contentEl);
+    wrap.appendChild(inner);
+    container.appendChild(wrap);
+
+    toggleBtn.setAttribute('aria-expanded', 'false');
+    toggleBtn.onclick = (e) => {
+      e.stopPropagation();
+      const open = !wrap.classList.contains('is-open');
+      wrap.inert = !open;
+      wrap.classList.toggle('is-open', open);
+      wrap.setAttribute('aria-hidden', String(!open));
+      toggleBtn.setAttribute('aria-expanded', String(open));
+    };
+    return wrap;
+  };
+
+  const buildPermissionBanner = () => {
+    const state = getPermissionCacheBannerState();
+    if (!state) return null;
+    const banner = document.createElement('div');
+    banner.className = state.kind === 'error' ? 'mxm-cache-banner is-error' : 'mxm-cache-banner';
+    if (state.error) banner.title = state.error;
+
+    const text = document.createElement('span');
+    text.className = 'mxm-cache-banner-text';
+    text.setAttribute('role', 'status');
+    text.textContent = state.text;
+
+    const refresh = document.createElement('button');
+    refresh.type = 'button';
+    refresh.className = 'mxm-cache-banner-btn';
+    refresh.textContent = 'Refresh';
+    refresh.setAttribute('aria-label', 'Refresh overwrite preferences');
+    refresh.onclick = async (e) => {
+      e.stopPropagation();
+      const trackId = lastTaskId;
+      const token = activePanelFetchToken;
+      refresh.disabled = true;
+      refresh.textContent = 'Refreshing…';
+      await fetchPermissionData({ force: true });
+      updateContributorDataCard();
+      if (token === activePanelFetchToken && trackId === activeTrack() && panel.style.display === 'block' && currentPageContributors.length > 0) {
+        renderContributors(currentPageContributors, true);
+      }
+    };
+
+    banner.append(text, refresh);
+    return banner;
+  };
+
+  const syncPermissionBanner = () => {
+    const existing = panel.querySelector('.mxm-cache-banner');
+    const next = buildPermissionBanner();
+    if (!next) {
+      existing?.remove();
+      return;
+    }
+    if (existing) {
+      existing.replaceWith(next);
+      return;
+    }
+    const header = panel.querySelector('.mxm-panel-header');
+    if (header) header.insertAdjacentElement('afterend', next);
   };
 
   const renderContributors = (filtered, isAutoRefresh = false) => {
     if (!filtered || filtered.length === 0) {
-      showMessage(`⚠️No contributor data found for this track`);
+      showMessage('empty');
       return;
     }
 
-    // Debug log the filtered data
     debugLog('Rendering contributors:', {
       totalContributors: filtered.length,
       firstContributor: filtered[0],
-      allContributors: filtered.map(c => ({ name: c.name, role: c.role, type: c.type })),
+      allContributors: filtered.map((c) => ({ name: c.name, role: c.role, type: c.type })),
       isAutoRefresh
     });
 
-    //  auto-refresh indicator
-    const titleText = isAutoRefresh ?
-      '<strong style="font-size: 1.3em; display:block; margin-bottom: 12px;">Contributors <span id="mxm-refresh-indicator" style="font-size: 0.8em; color: var(--mxm-cv-accent); font-weight: normal;">refreshing...</span></strong>' :
-      '<strong style="font-size: 1.3em; display:block; margin-bottom: 12px;">Contributors</strong>';
+    panel.replaceChildren(resizeHandle);
+    panel.scrollTop = 0;
 
-    panel.innerHTML = titleText;
+    const header = document.createElement('div');
+    header.className = 'mxm-panel-header';
+    header.innerHTML = '<h2 class="mxm-panel-title">Contributors</h2>';
+    panel.appendChild(header);
+    const cacheBanner = buildPermissionBanner();
+    if (cacheBanner) panel.appendChild(cacheBanner);
+    const tools = document.createElement('div');
+    tools.id = 'mxm-search-tools';
+    tools.className = 'mxm-search-tools mxm-fade-in';
+    tools.setAttribute('role', 'group');
+    tools.setAttribute('aria-label', 'Search, filter and refresh');
+    tools.hidden = true;
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'mxm-field';
+    search.placeholder = 'Search contributors';
+    search.setAttribute('aria-label', search.placeholder);
+    const filterRow = document.createElement('div');
+    filterRow.className = 'mxm-filter-row';
+    const specialistBtn = document.createElement('button');
+    specialistBtn.type = 'button';
+    specialistBtn.className = 'mxm-filter-chip';
+    specialistBtn.textContent = 'Specialists';
+    specialistBtn.setAttribute('aria-label', 'Specialists only');
+    specialistBtn.setAttribute('aria-pressed', 'false');
+    const uniqueBtn = document.createElement('button');
+    uniqueBtn.type = 'button';
+    uniqueBtn.className = 'mxm-filter-chip';
+    uniqueBtn.textContent = 'Unique';
+    uniqueBtn.setAttribute('aria-label', 'Unique contributors (latest per name)');
+    uniqueBtn.setAttribute('aria-pressed', 'false');
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'mxm-filter-clear';
+    clearBtn.textContent = 'Clear';
+    clearBtn.setAttribute('aria-label', 'Clear search and filters');
+    clearBtn.hidden = true;
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'mxm-btn-icon mxm-refresh-btn';
+    refreshBtn.title = 'Refresh contributor history';
+    refreshBtn.setAttribute('aria-label', refreshBtn.title);
+    refreshBtn.innerHTML = mxIcon('refresh');
+    filterRow.append(specialistBtn, uniqueBtn, clearBtn);
+    tools.append(search, filterRow);
+    header.appendChild(tools);
 
-    // Remove refresh indicator after 3 seconds if this is an auto-refresh
-    if (isAutoRefresh) {
-      setTimeout(() => {
-        const indicator = panel.querySelector('#mxm-refresh-indicator');
-        if (indicator) {
-          indicator.textContent = '';
-        }
-      }, 3000);
-    }
+    const buildItemRow = (contributor, isRecent = false, recentPermission = '') => {
+      const name = String(contributor?.name ?? '');
+      const typeText = String(contributor?.type ?? '').trim();
+      const isSpecialist = String(contributor?.role ?? '').trim().toLowerCase() === 'specialist';
+      const matchRows = mxGetPermissionRows(name);
+      const expandable = isSpecialist && matchRows.length > 0;
+      const dt = mxFormatDateTime(contributor?.date);
 
-    // Clear panel
-    panel.innerHTML = titleText;
+      const item = document.createElement('div');
+      item.className = 'mxm-item';
 
-    // Add header controls (Close, Theme, Copy)
-    renderHeaderControls(panel);
+      const main = document.createElement('div');
+      main.className = 'mxm-item-main';
 
-    // --- Click Outside to Close Panel ---
-    setupClickOutsideClose(panel, button, themeToggle);
+      const who = document.createElement(expandable ? 'button' : 'div');
+      who.className = 'mxm-who';
+      if (expandable) who.type = 'button';
+      who.innerHTML = `${mxRole(contributor)}<span class="mxm-who-name">${mxEscape(name)}</span>${expandable ? mxIcon('down', 'mxm-icon-down') : ''}`;
+      main.appendChild(who);
 
-    // add most recent section
+      if (typeText) {
+        const meta = document.createElement('div');
+        meta.className = 'mxm-meta';
+        meta.textContent = typeText;
+        main.appendChild(meta);
+      }
+
+      const dateBlock = document.createElement('div');
+      dateBlock.className = 'mxm-date';
+      if (dt.full) dateBlock.title = dt.full;
+      dateBlock.innerHTML = `${mxEscape(dt.date)}${dt.time ? `<span>${mxEscape(dt.time)}</span>` : ''}`;
+
+      item.appendChild(main);
+      item.appendChild(dateBlock);
+      if (isRecent) addAvatar(item, contributor.avatar);
+
+      return { item, who, expandable, matchRows, dt, showStatus: !isRecent || matchRows.length > 1 || !recentPermission };
+    };
+
+    // Most recent card (index 0)
     const mostRecent = filtered[0];
-
-    // Debug log
-    debugLog('Most recent contributor:', {
-      name: mostRecent.name,
-      role: mostRecent.role,
-      type: mostRecent.type,
-      date: mostRecent.date
-    });
-
+    const recentRows = mxGetPermissionRows(mostRecent?.name);
+    const recentRelevant = relevantRows(recentRows);
+    const rawRecentPermission = permissionFor(recentRelevant);
+    const recentPermission = isRegionFallbackOnly(recentRelevant) && !isWarningPermission(rawRecentPermission)
+      ? ''
+      : rawRecentPermission;
     const mostRecentSection = document.createElement('div');
     mostRecentSection.className = 'mxm-most-recent';
+    mostRecentSection.innerHTML = `<div class="mxm-line"><div class="mxm-eyebrow">${mxIcon('clock')}Most recent</div>${mxStatus(recentPermission)}</div>`;
 
-    const roleKey = mostRecent.role.toLowerCase();
-    const isSpecialist = roleKey === 'specialist';
-    const iconSrc = roleIcons[roleKey] || emojiFallback[roleKey] || roleIcons.fallback;
-    const iconHTML = iconSrc.startsWith('http') ? `<img class="mxm-role-icon" src="${iconSrc}" draggable="false" oncontextmenu="return false">` : `<span class="mxm-role-icon">${iconSrc}</span>`;
-    const keyExact = mostRecent.name.toLowerCase(), keyInit = normalizeName(mostRecent.name);
-    const matchRows = permissionData[keyExact] || permissionData[keyInit] || [];
-    const firstPerm = matchRows[0]?.permission;
-    const lock = lockDisplay[firstPerm] ? `<span class="mxm-lock-icon" title="${lockDisplay[firstPerm][1]}">${lockDisplay[firstPerm][0]}</span>` : '';
-
-    const overwriteStatus = firstPerm === 'no' ?
-      '<span style="color: #ff4444;">Don\'t overwrite</span>' :
-      firstPerm === 'yes' ?
-        '<span style="color: #2ecc71;">Overwrites allowed</span>' :
-        firstPerm === 'ask' ?
-          '<span style="color: #ffbb00;">Ask first</span>' :
-          '<span style="color: #888;">No overwrite info</span>';
-
-    mostRecentSection.innerHTML = `
-      <div style="font-size: 0.9em; color: var(--mxm-cv-text-secondary); margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
-        <i class="fas fa-clock" style="color: var(--mxm-cv-accent)"></i>
-        Most recent
-      </div>
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <div>
-          <div style="display: flex; align-items: center;">
-            <strong style="color: var(--mxm-cv-accent);">${firstPerm ? lock : ''}${iconHTML}${mostRecent.name}</strong>
-            ${isSpecialist && matchRows.length ? '<i class="fas fa-chevron-down mxm-dropdown-toggle"></i>' : ''}
-          </div>
-          <div style="font-size: 0.9em; color: var(--mxm-cv-text-secondary);">${mostRecent.type.replace(/_/g, ' ')}</div>
-        </div>
-        <div style="text-align: right;">
-          ${overwriteStatus}
-          <div style="font-size: 0.8em; color: var(--mxm-cv-text-secondary);">${mostRecent.date.toLocaleDateString()}</div>
-        </div>
-      </div>
-    `;
-
-    if (matchRows.length && isSpecialist) {
-      const dropdown = renderDropdown(matchRows);
-      const toggleBtn = mostRecentSection.querySelector('.mxm-dropdown-toggle');
-      toggleBtn.onclick = () => {
-        const isOpen = dropdown.style.display === 'block';
-        dropdown.style.display = isOpen ? 'none' : 'block';
-        toggleBtn.classList.toggle('rotated', !isOpen);
-      };
-      mostRecentSection.appendChild(dropdown);
+    const recentBuilt = buildItemRow(mostRecent, true, recentPermission);
+    mostRecentSection.appendChild(recentBuilt.item);
+    if (recentBuilt.expandable) {
+      attachDisclosure(mostRecentSection, recentBuilt.who, renderDropdown(recentBuilt.matchRows, recentBuilt.showStatus));
     }
-
     panel.appendChild(mostRecentSection);
 
-    const latest = filtered[0]?.name;
-    let currentMonth = null;
-    let entriesInCurrentMonth = 0;
-    let displayedCount = 0;
+    // Monthly history (skip index 0)
+    const earlier = filtered.slice(1);
+    let history = earlier;
     const BATCH_SIZE = 20;
+    let currentMonth = null;
+    let displayedCount = 0;
 
-    // Function to render a single contributor entry
-    const renderContributorEntry = ({ name, role, type, date }) => {
-      // Debug log
-      debugLog('Rendering contributor entry:', { name, role, type, date });
+    const historyContainer = document.createElement('div');
+    historyContainer.className = 'mxm-history';
+    panel.appendChild(historyContainer);
 
-      const roleKey = role.toLowerCase();
-      const isSpecialist = roleKey === 'specialist';
-      const iconSrc = roleIcons[roleKey] || emojiFallback[roleKey] || roleIcons.fallback;
-      const iconHTML = iconSrc.startsWith('http') ? `<img class="mxm-role-icon" src="${iconSrc}" draggable="false" oncontextmenu="return false">` : `<span class="mxm-role-icon">${iconSrc}</span>`;
-      const keyExact = name.toLowerCase(), keyInit = normalizeName(name);
-      const matchRows = permissionData[keyExact] || permissionData[keyInit] || [];
-      const firstPerm = matchRows[0]?.permission;
+    const loadMoreBtn = document.createElement('button');
+    loadMoreBtn.type = 'button';
+    loadMoreBtn.className = 'mxm-load-more';
 
-      const entry = document.createElement('div');
-      entry.className = 'mxm-fade-in mxm-contributor-entry';
-
-      const mainLine = document.createElement('div');
-      mainLine.style = 'display:flex; justify-content:space-between; align-items:center;';
-
-      const nameBlock = document.createElement('div');
-      nameBlock.innerHTML = `<strong style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; color: var(--mxm-cv-text);">${iconHTML}${name}</strong>`;
-
-      const metaLine = document.createElement('div');
-      metaLine.className = 'mxm-text-secondary';
-      metaLine.style = 'font-size: 13px; margin-top: 2px;';
-      metaLine.textContent = type.replace(/_/g, ' ');
-
-      const timeBlock = document.createElement('div');
-      timeBlock.className = 'mxm-text-secondary';
-      timeBlock.style = 'font-size: 0.8em; text-align: right;';
-      timeBlock.innerHTML = `${date.toLocaleDateString()}<br><span style="opacity: 0.6;">${date.toLocaleTimeString()}</span>`;
-
-      const toggleBtn = document.createElement('span');
-      toggleBtn.className = 'mxm-dropdown-toggle';
-      toggleBtn.innerHTML = isSpecialist && matchRows.length ? '<i class="fas fa-chevron-down"></i>' : '';
-
-      const nameRow = document.createElement('div');
-      nameRow.style = 'display: flex; align-items: center;';
-      nameRow.appendChild(nameBlock);
-      if (toggleBtn.innerHTML) nameRow.appendChild(toggleBtn);
-
-      const leftColumn = document.createElement('div');
-      leftColumn.appendChild(nameRow);
-      leftColumn.appendChild(metaLine);
-
-      mainLine.appendChild(leftColumn);
-      mainLine.appendChild(timeBlock);
-      entry.appendChild(mainLine);
-
-      if (matchRows.length && isSpecialist) {
-        const dropdown = renderDropdown(matchRows);
-        toggleBtn.onclick = () => {
-          const isOpen = dropdown.style.display === 'block';
-          dropdown.style.display = isOpen ? 'none' : 'block';
-          toggleBtn.classList.toggle('rotated', !isOpen);
-        };
-        entry.appendChild(dropdown);
-      }
-
-      return entry;
-    };
-
-    // Function to load more contributors
     const loadMoreContributors = () => {
       const startIndex = displayedCount;
-      const endIndex = Math.min(startIndex + BATCH_SIZE, filtered.length);
+      const endIndex = Math.min(startIndex + BATCH_SIZE, history.length);
+      const frag = document.createDocumentFragment();
+      const animateNew = startIndex > 0;
 
       for (let i = startIndex; i < endIndex; i++) {
-        const contributor = filtered[i];
-
-        // Add month header if it's a new month
-        const monthYear = contributor.date.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-        if (monthYear !== currentMonth) {
-          currentMonth = monthYear;
-          entriesInCurrentMonth = 0;
+        const contributor = history[i];
+        const built = buildItemRow(contributor, false);
+        if (built.dt.month !== currentMonth) {
+          currentMonth = built.dt.month;
           const monthHeader = document.createElement('div');
           monthHeader.className = 'mxm-month-header';
-          monthHeader.textContent = monthYear;
-          panel.appendChild(monthHeader);
+          monthHeader.textContent = currentMonth;
+          frag.appendChild(monthHeader);
         }
 
-        const entry = renderContributorEntry(contributor);
-        panel.appendChild(entry);
+        const entry = document.createElement('div');
+        entry.className = animateNew ? 'mxm-contributor-entry mxm-fade-in' : 'mxm-contributor-entry';
+        entry.appendChild(built.item);
+        if (built.expandable) {
+          attachDisclosure(entry, built.who, renderDropdown(built.matchRows, true));
+        }
+        frag.appendChild(entry);
         displayedCount++;
-        entriesInCurrentMonth++;
       }
 
-      // Update or remove the "Load More" button
-      if (displayedCount < filtered.length) {
-        if (!loadMoreBtn.parentNode) {
-          panel.appendChild(loadMoreBtn);
-        }
-        loadMoreBtn.textContent = `Load More (${filtered.length - displayedCount} remaining)`;
+      historyContainer.appendChild(frag);
+
+      const remaining = history.length - displayedCount;
+      if (remaining > 0) {
+        loadMoreBtn.innerHTML = `Load More <span>(${remaining} remaining)</span>`;
+        if (!loadMoreBtn.parentNode) panel.appendChild(loadMoreBtn);
       } else if (loadMoreBtn.parentNode) {
-        loadMoreBtn.parentNode.removeChild(loadMoreBtn);
+        loadMoreBtn.remove();
       }
     };
 
-    // Create the "Load More" button
-    const loadMoreBtn = document.createElement('button');
-    loadMoreBtn.className = 'mxm-load-more';
     loadMoreBtn.onclick = loadMoreContributors;
-
-    // Load the first batch
+    const summary = document.createElement('p');
+    summary.className = 'mxm-summary';
+    summary.setAttribute('role', 'status');
+    panel.insertBefore(summary, historyContainer);
+    summary.hidden = earlier.length > 0;
+    summary.textContent = 'No earlier contributions on this track.';
     loadMoreContributors();
+    renderHeaderControls(panel);
 
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'mxm-btn-icon mxm-search-toggle';
+    toggle.title = 'Search and filter contributors';
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.setAttribute('aria-controls', tools.id);
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.innerHTML = mxIcon('search');
+    panel.querySelector('.mxm-header-controls').prepend(toggle, refreshBtn);
 
-  };
+    let specialistOnly = false;
+    let uniqueOnly = false;
+    const normalize = name => String(name ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+    const exactNameKey = name => String(name ?? '').trim().toLowerCase();
+    const isSpecialist = row => String(row?.role ?? '').trim().toLowerCase() === 'specialist';
 
-  const showMessage = (msg, color = '#aaa') => {
-    // determine icon and color based on message content
-    let icon, borderColor;
+    const applyFilters = () => {
+      panel.scrollTop = 0;
+      const query = normalize(search.value.trim());
+      const hasFilter = Boolean(query || specialistOnly || uniqueOnly);
+      const matches = row => (!query || normalize(row?.name).includes(query)) && (!specialistOnly || isSpecialist(row));
+      const seen = uniqueOnly ? new Set() : null;
 
-    if (msg.includes('❌')) {
-      icon = '<i class="fas fa-exclamation-circle" style="color: #ff4444; font-size: 24px;"></i>';
-      borderColor = '#ff4444';
-    } else if (msg.includes('⚠️')) {
-      icon = '<i class="fas fa-exclamation-triangle" style="color: #ffbb00; font-size: 24px;"></i>';
-      borderColor = '#ffbb00';
-    } else {
-      icon = '<i class="fas fa-info-circle" style="color: #4EA9FF; font-size: 24px;"></i>';
-      borderColor = '#4EA9FF';
-    }
+      const mostRecentMatches = matches(mostRecent);
+      mostRecentSection.hidden = !mostRecentMatches;
+      if (mostRecentMatches && seen) {
+        const key = exactNameKey(mostRecent?.name);
+        if (key) seen.add(key);
+      }
 
-    // clean message (remove emojis)
-    const cleanMsg = msg.replace(/[❌⚠️]/, '').trim();
+      history = hasFilter
+        ? earlier.filter(row => {
+          if (!matches(row)) return false;
+          if (seen) {
+            const key = exactNameKey(row?.name);
+            if (key) {
+              if (seen.has(key)) return false;
+              seen.add(key);
+            }
+          }
+          return true;
+        })
+        : earlier;
 
-    // Create technical info
-    const technicalInfo = {
-      'Track ID': lastTaskId || 'Not available',
-      'Lyrics URL': button.dataset.lyricsUrl || 'Not available',
-      'Current Page': window.location.href,
-      'Contributors Found': currentPageContributors.length,
-      'Permission Data': Object.keys(permissionData).length + ' entries loaded',
-      'Last Fetch': lastLyricsUrl ? new Date().toLocaleTimeString() : 'Never',
-      'User Agent': navigator.userAgent.substring(0, 50) + '...',
-      'Script Version': '5.2.1',
-      'Debug Mode': debugMode ? 'Enabled' : 'Disabled',
-      'Theme': isDark ? 'Dark' : 'Light',
-      'Panel Display': panel.style.display === 'block' ? 'Visible' : 'Hidden',
-      'Button Display': button.style.display === 'block' ? 'Visible' : 'Hidden',
-      'Page Load Time': new Date().toLocaleTimeString(),
-      'URL Parameters': location.search || 'None',
-      'Referrer': document.referrer || 'None',
-      'Viewport Size': `${window.innerWidth}x${window.innerHeight}`,
-      'Screen Size': `${screen.width}x${screen.height}`,
-      'Language': navigator.language || 'Unknown',
-      'Online Status': navigator.onLine ? 'Online' : 'Offline',
-      'Cookie Enabled': navigator.cookieEnabled ? 'Yes' : 'No',
-      'Do Not Track': navigator.doNotTrack || 'Not set',
-      'Memory Usage': performance.memory ? `${Math.round(performance.memory.usedJSHeapSize / 1024 / 1024)}MB used / ${Math.round(performance.memory.totalJSHeapSize / 1024 / 1024)}MB total` : 'Not available',
-      'Time Origin': new Date(performance.timeOrigin).toLocaleTimeString()
+      clearBtn.hidden = !hasFilter;
+      const count = history.length + Number(!mostRecentSection.hidden);
+      if (!hasFilter) {
+        summary.hidden = earlier.length > 0;
+        summary.textContent = 'No earlier contributions on this track.';
+      } else {
+        summary.hidden = false;
+        if (!count) {
+          summary.textContent = query
+            ? 'No matching contributors. Try another name or clear filters.'
+            : 'No matching contributors. Clear filters to see all.';
+        } else if (uniqueOnly) {
+          summary.textContent = count + (count === 1 ? ' unique contributor' : ' unique contributors');
+        } else {
+          summary.textContent = count + (count === 1 ? ' matching entry' : ' matching entries');
+        }
+      }
+
+      historyContainer.replaceChildren();
+      displayedCount = 0;
+      currentMonth = null;
+      loadMoreContributors();
     };
 
-    // Create next steps based on message content
-    let nextSteps = '';
-    if (msg.includes('No contributor data found')) {
-      nextSteps = `
-        <div class="mxm-info-card" style="border-left-color: ${borderColor};">
-          <div class="mxm-info-header">
-            <i class="fas fa-lightbulb" style="color: ${borderColor};"></i>
-            Next Steps
-          </div>
-          <ul class="mxm-info-list mxm-info-body">
-            <li>If this is a new track, you can safely proceed with your work</li>
-            <li>Manually check the <a href="${button.dataset.lyricsUrl || '#'}" target="_blank" style="color: ${borderColor}; text-decoration: none;">song page</a> before continuing</li>
-            <li>Contact Bryce M. on Slack if you believe this is an error</li>
-          </ul>
-        </div>
-      `;
-    } else if (msg.includes('/tool')) {
-      nextSteps = `
-        <div class="mxm-info-card" style="border-left-color: ${borderColor};">
-          <div class="mxm-info-header">
-            <i class="fas fa-external-link-alt" style="color: ${borderColor};"></i>
-            Action Required
-          </div>
-          <div class="mxm-info-body">
-            Navigate to a track's studio page (URL contains <code>/tool</code>) to view contributors.
-          </div>
-        </div>
-      `;
-    } else if (msg.includes('track info tab')) {
-      nextSteps = `
-        <div class="mxm-info-card" style="border-left-color: ${borderColor};">
-          <div class="mxm-info-header">
-            <i class="fas fa-info-circle" style="color: ${borderColor};"></i>
-            Required Action
-          </div>
-          <div class="mxm-info-body">
-            Open the track info tab first to load contributor data for this song.
-          </div>
-        </div>
-      `;
-    } else if (msg.includes('Failed to load')) {
-      nextSteps = `
-        <div class="mxm-info-card" style="border-left-color: ${borderColor};">
-          <div class="mxm-info-header">
-            <i class="fas fa-tools" style="color: ${borderColor};"></i>
-            Troubleshooting
-          </div>
-          <ul class="mxm-info-list mxm-info-body">
-            <li>If the song displays "Unfortunately we're not authorized
-                to show these lyrics..." when logged out, the script cannot fetch the lyrics</li>
-            <li>If this is a new song, there may be no contributors yet, and you can safely continue working</li>
-            <li>Refresh the page and try again</li>
-            <li>Check your internet connection</li>
-            <li>Contact Bryce on Slack if the issue persists</li>
-          </ul>
-        </div>
-      `;
-    }
+    const resetFilters = (focusSearch = false) => {
+      search.value = '';
+      specialistOnly = false;
+      uniqueOnly = false;
+      specialistBtn.setAttribute('aria-pressed', 'false');
+      uniqueBtn.setAttribute('aria-pressed', 'false');
+      applyFilters();
+      if (focusSearch) search.focus();
+    };
 
-    // Create technical info dropdown
-    const technicalInfoHtml = `
-      <div style="margin-top: 12px;">
-        <button id="mxm-tech-toggle" style="
-          background: var(--mxm-cv-bg);
-          border: 1px solid var(--mxm-cv-border);
-          border-radius: 6px;
-          padding: 8px 12px;
-          color: var(--mxm-cv-text-secondary);
-          font-size: 12px;
-          cursor: pointer;
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          width: 100%;
-          text-align: left;
-          transition: all 0.2s ease;
-        ">
-          <i class="fas fa-code" style="color: var(--mxm-cv-accent);"></i>
-          Technical Information
-          <i class="fas fa-chevron-down" style="margin-left: auto; transition: transform 0.2s ease;"></i>
-        </button>
-        <div id="mxm-tech-content" style="
-          display: none;
-          margin-top: 8px;
-          padding: 12px;
-          background: var(--mxm-cv-hover);
-          border-radius: 6px;
-          border: 1px solid var(--mxm-cv-border);
-          font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
-          font-size: 11px;
-          line-height: 1.4;
-          color: var(--mxm-cv-text-secondary);
-          max-height: 200px;
-          overflow-y: auto;
-        ">
-          ${Object.entries(technicalInfo).map(([key, value]) =>
-      `<div style="margin-bottom: 4px;"><span style="color: var(--mxm-cv-accent);">${key}:</span> ${value}</div>`
-    ).join('')}
-        </div>
-      </div>
-    `;
-
-    panel.innerHTML = `
-      <div class="mxm-fade-in" style="
-        color: var(--mxm-cv-text);
-        text-align: left;
-        padding: 20px 16px;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      ">
-        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
-          ${icon}
-          <div style="
-            font-size: 16px;
-            font-weight: 600;
-            color: var(--mxm-cv-text);
-          ">${cleanMsg}</div>
-        </div>
-        ${nextSteps}
-        ${technicalInfoHtml}
-      </div>`;
-
-    // Add dropdown functionality
-    setTimeout(() => {
-      const toggleBtn = document.getElementById('mxm-tech-toggle');
-      const content = document.getElementById('mxm-tech-content');
-      const chevron = toggleBtn?.querySelector('.fa-chevron-down');
-
-      if (toggleBtn && content) {
-        toggleBtn.onclick = () => {
-          const isOpen = content.style.display === 'block';
-          content.style.display = isOpen ? 'none' : 'block';
-          if (chevron) {
-            chevron.style.transform = isOpen ? 'rotate(0deg)' : 'rotate(180deg)';
-          }
-        };
-
-        // Hover effects
-        toggleBtn.onmouseenter = () => {
-          toggleBtn.style.background = 'var(--mxm-cv-hover)';
-        };
-        toggleBtn.onmouseleave = () => {
-          toggleBtn.style.background = 'var(--mxm-cv-bg)';
-        };
+    search.oninput = applyFilters;
+    specialistBtn.onclick = () => {
+      specialistOnly = !specialistOnly;
+      specialistBtn.setAttribute('aria-pressed', String(specialistOnly));
+      applyFilters();
+    };
+    uniqueBtn.onclick = () => {
+      uniqueOnly = !uniqueOnly;
+      uniqueBtn.setAttribute('aria-pressed', String(uniqueOnly));
+      applyFilters();
+    };
+    clearBtn.onclick = () => resetFilters(true);
+    refreshBtn.onclick = (e) => {
+      e.stopPropagation();
+      refreshTrack();
+    };
+    toggle.onclick = () => {
+      const opening = tools.hidden;
+      tools.hidden = !opening;
+      toggle.setAttribute('aria-expanded', String(opening));
+      if (!opening) {
+        resetFilters(false);
+        toggle.focus();
+      } else {
+        search.focus();
       }
-    }, 100);
-
-    renderHeaderControls(panel);
-    panel.style.display = 'block';
+    };
+    search.onkeydown = e => {
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); toggle.click(); }
+    };
+    tools.onkeydown = e => {
+      if (e.key === 'Escape' && !tools.hidden) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggle.click();
+      }
+    };
     setupClickOutsideClose(panel, button, themeToggle);
   };
 
-  // debounced fetch function to wait for page stability
-  // Must be defined before the observer that uses it.
-  const debouncedFetchContributorData = (lyricsUrl, delay = 500) => {
-    const fetchKey = lyricsUrl;
+  function showLoading() {
+    panel.innerHTML = `
+      <div class="mxm-panel-header"><h2 class="mxm-panel-title">Contributors</h2></div>
+      <div class="mxm-loading-state mxm-fade-in" role="status">
+        <div class="mxm-loading-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+        <span>Loading contributors…</span>
+      </div>`;
+    renderHeaderControls(panel);
+    setupClickOutsideClose(panel, button, themeToggle);
+  }
 
-    // Clear existing timer for this URL
-    if (fetchDebounceTimers.has(fetchKey)) {
-      clearTimeout(fetchDebounceTimers.get(fetchKey));
-    }
-
-    // Set new timer
-    const timer = setTimeout(() => {
-      fetchDebounceTimers.delete(fetchKey);
-      fetchContributorData(lyricsUrl).then(contributors => {
-        if (contributors) {
-          currentPageContributors = contributors;
-
-          // Auto-refresh panel if it's already open
-          if (panel.style.display === 'block') {
-            debugLog('Panel is open, auto-refreshing with new contributors');
-            renderContributors(contributors, true);
-          }
-        }
-      }).catch(err => {
-        debugError(err, { url: lyricsUrl, context: 'debouncedFetchContributorData' });
-      });
-    }, delay);
-
-    fetchDebounceTimers.set(fetchKey, timer);
-    debugLog('Debounced fetch scheduled:', { url: lyricsUrl, delay: delay });
+  function showMessage(state) {
+    const empty = state === 'empty';
+    const title = empty ? 'No contributor history' : 'Couldn’t load history';
+    const guidance = empty
+      ? 'Musixmatch returned no dated contributions. Check the song page before overwriting existing work.'
+      : 'Check your connection and try again. If this continues, copy the technical details to include in a bug report.';
+    // Keep account identifiers, mission URLs and document referrers out of the report.
+    const fields = [
+      ['Viewer', '5.6.0'], ['Status', title], ['Track ID', lastTaskId || 'Unavailable'],
+      ['Studio', location.host], ['Time (UTC)', new Date().toISOString().slice(0, 19).replace('T', ' ')],
+      ['Online', navigator.onLine ? 'Yes' : 'No'], ['Language', navigator.language],
+      ['Viewport', innerWidth + ' × ' + innerHeight], ['Theme', isDark ? 'Dark' : 'Light']
+    ];
+    const report = fields.map(([key, value]) => key + ': ' + value).join('\n');
+    const link = mxSafeUrl(button.dataset.lyricsUrl);
+    panel.replaceChildren(resizeHandle);
+    const body = document.createElement('div');
+    body.innerHTML = `
+      <div class="mxm-panel-header"><h2 class="mxm-panel-title">Contributors</h2></div>
+      <section class="mxm-state mxm-fade-in">
+        ${mxIcon(empty ? 'users' : 'alert')}
+        <h3 role="status">${title}</h3><p>${guidance}</p>
+        <div class="mxm-links">
+          <button type="button" class="mxm-link">${empty ? 'Check again' : 'Try again'}</button>
+          ${link ? `<a class="mxm-link" href="${mxEscape(link)}" target="_blank" rel="noopener noreferrer">Song page ${mxIcon('arrow')}</a>` : ''}
+        </div>
+        <div class="mxm-tech">
+          <button type="button" class="mxm-tech-toggle">Technical information ${mxIcon('down')}</button>
+        </div>
+      </section>`;
+    const tech = body.querySelector('.mxm-tech');
+    const content = document.createElement('div');
+    content.className = 'mxm-tech-body';
+    content.innerHTML = `
+      <dl>${fields.map(([key, value]) => `<dt>${mxEscape(key)}</dt><dd>${mxEscape(value)}</dd>`).join('')}</dl>
+      <button type="button" class="mxm-link" aria-live="polite">Copy details</button>`;
+    attachDisclosure(tech, tech.querySelector('button'), content);
+    content.querySelector('button').onclick = async e => {
+      const copy = e.currentTarget;
+      copy.textContent = await writeTextToClipboard(report) ? 'Copied!' : 'Select and copy the text above';
+      setTimeout(() => { copy.textContent = 'Copy details'; }, 2200);
+    };
+    body.querySelector('.mxm-links button').onclick = refreshTrack;
+    panel.appendChild(body);
+    renderHeaderControls(panel);
+    setupClickOutsideClose(panel, button, themeToggle);
   };
 
-  const observer = new MutationObserver(mutations => {
-    for (const m of mutations) {
-      for (const node of m.addedNodes) {
-        // try to get lyrics url from page url first
-        const trackId = new URLSearchParams(location.search).get('commontrack_id');
+  // One history response can include several events for one short editing session.
+  // "lyrics_missing" also occurs beside "lyrics_changed" and doesn't establish authorship.
+  const activityLabels = new Map([
+    ['lyrics_changed', 'Lyrics'], ['lyrics_added', 'Lyrics'], ['lyrics_edit', 'Lyrics'],
+    ['lyrics_sent', 'Lyrics'], ['lyrics_subtitle_added', 'Timing'], ['lyrics_sync', 'Timing'],
+    ['lyrics_subtitle_changed', 'Timing'], ['track_structure', 'Structure'],
+    ['lyrics_richsync_added', 'Word timing'], ['lyrics_richsync_changed', 'Word timing']
+  ]);
 
-        // Only log if we found a track ID and it's different from the last one
-        if (trackId && trackId !== lastTaskId) {
-          debugLog('Page changed:', {
-            pathname: location.pathname,
-            search: location.search,
-            trackId,
-            referrer: document.referrer,
-            hasToolMode: location.search.includes('mode=edit')
-          });
+  function readHistory(html, trackId, languages = []) {
+    const script = html.match(/<script\b[^>]*\bid=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+    if (script) {
+      const data = JSON.parse(script[1]).props?.pageProps?.data;
+      const responseId = data?.trackInfo?.data?.track?.commonTrackId;
+      if (responseId != null && String(responseId) !== trackId) throw new Error('Track ID mismatch');
+      const lyrics = data?.trackInfo?.data?.lyrics;
+      const code = languageKey(lyrics?.language);
+      if (code && code !== 'und') languages.push(code);
+      if (lyrics?.languageDescription) languages.push(languageKey(lyrics.languageDescription));
+      const history = data?.crowdTrackHistoryGet;
+      if (Array.isArray(history?.data)) return history.data;
+      if (data?.trackInfo?.error || history?.error) throw new Error('Track history unavailable');
+    }
+    // Older public pages embed the same four fields without the Next.js envelope.
+    const records = [];
+    const fields = /"name":("(?:[^"\\]|\\.)*"),"role":("[^"]+"),"contributionType":("[^"]+"),"date":("[^"]+")/g;
+    for (const [, name, role, type, date] of html.matchAll(fields)) {
+      records.push({ name: JSON.parse(name), role: JSON.parse(role), contributionType: JSON.parse(type), date: JSON.parse(date) });
+    }
+    if (!records.length && !script) throw new Error('Unrecognized track page');
+    return records;
+  }
 
-          // Reset data when page changes
-          currentPageContributors = [];
-          hasAcknowledgedWarning = false;
-          debugLog('Page changed, resetting contributor data');
+  function groupActivity(records) {
+    const events = [];
+    for (const row of records) {
+      if (!row || typeof row.name !== 'string' || typeof row.role !== 'string') continue;
+      const name = row.name.trim();
+      const role = row.role.trim();
+      // Undated credits can't establish the latest contributor or a month.
+      if (!name || !role || !row.date || /@|freelance/i.test(name) || role === 'mxm') continue;
+      const date = new Date(row.date);
+      if (!Number.isFinite(date.getTime())) continue;
+      const avatar = mxSafeUrl(typeof row.avatar === 'string' ? row.avatar : row.avatar?.url);
+      events.push({ name, role, date, action: row.contributionType, avatar });
+    }
+    events.sort((a, b) => b.date - a.date);
+    const groups = [];
+    for (const {name, role, date, action, avatar} of events) {
+      let latest = groups[groups.length - 1];
+      // Measure from the newest event, so repeated edits can't extend the window.
+      if (!latest || latest.name !== name || latest.role !== role || latest.date - date > 30000) {
+        latest = { name, role, date, labels: new Set() };
+        groups.push(latest);
+      }
+      if (!latest.avatar && avatar.startsWith('https://')) latest.avatar = avatar;
+      const label = activityLabels.get(action);
+      if (label) latest.labels.add(label);
+    }
+    return groups.map(({name, role, date, labels, avatar}) => ({
+      name, role, date, avatar, type: [...labels].join(' · ') || 'Contribution'
+    }));
+  }
 
-          // try to get artist id from page
-          const artistIdMatch = document.querySelector('a[href*="/artist/"]')?.href?.match(/\/artist\/(\d+)/);
-          const artistId = artistIdMatch ? artistIdMatch[1] : '54823687'; // fallback to default if not found
+  const activeTrack = () => location.pathname.startsWith('/tool')
+    ? new URLSearchParams(location.search).get('commontrack_id') || '' : '';
+  let generation = 0;
+  let fetchTimer;
+  let pendingRequest;
+  let dismissWarning;
 
-          // Extract artist name from referrer URL if available
-          let artistName;
+  function loadHistory(url, trackId) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: 'GET', url, timeout: 15000,
+        onload(res) {
           try {
-            if (document.referrer && document.referrer.includes('musixmatch.com/lyrics/')) {
-              const referrerUrl = new URL(document.referrer);
-              artistName = referrerUrl.pathname.split('/lyrics/')[1]?.split('/')[0];
-            }
-          } catch (error) {
-            debugLog('Error parsing referrer URL:', error);
-          }
-
-          debugLog('URL Info:', {
-            artistId,
-            artistName,
-            trackId,
-            referrer: document.referrer,
-            referrerPath: document.referrer ? new URL(document.referrer).pathname : null
-          });
-
-          // Construct lyrics URL based on available information
-          let lyricsUrl;
-          if (artistName && document.referrer.includes('musixmatch.com/lyrics/')) {
-            // Use artist name for public pages
-            lyricsUrl = `https://www.musixmatch.com/lyrics/${artistName}/${trackId}`;
-            debugLog('Using public lyrics URL with artist name');
-          } else {
-            // Use artist ID for studio pages
-            lyricsUrl = `https://www.musixmatch.com/lyrics/${artistId}/${trackId}`;
-            debugLog('Using studio lyrics URL with artist ID');
-          }
-
-          button.dataset.lyricsUrl = lyricsUrl;
-          lastTaskId = trackId;
-          button.style.display = 'block';
-
-          // Fetch contributor data with debounce to ensure page is stable
-          debouncedFetchContributorData(lyricsUrl, 500);
-          return;
-        }
-
-        // fallback to looking for lyrics link
-        const a = node.querySelector?.('a[href*="/lyrics/"]');
-        if (a) {
-          const href = a.getAttribute('href');
-          // support all url patterns including beta site
-          if (/^\/\/www\.musixmatch\.com\/lyrics\/\d+\/\d+$/.test(href) ||
-            /^\/\/curators-beta\.musixmatch\.com\/lyrics\/\d+\/\d+$/.test(href) ||
-            /^\/lyrics\/\d+\/\d+$/.test(href) ||
-            /^\/\/com-beta\.musixmatch\.com\/lyrics\/\d+\/\d+$/.test(href)) {
-            const url = href.startsWith('//') ? `https:${href}` : `https://curators-beta.musixmatch.com${href}`;
-            const newTaskId = new URLSearchParams(location.search).get('commontrack_id');
-
-            // Only log if we found a new task ID
-            if (newTaskId && newTaskId !== lastTaskId) {
-              debugLog('Found lyrics link:', {
-                href: a.getAttribute('href'),
-                text: a.textContent,
-                newTaskId
-              });
-
-              // Reset data when page changes
-              currentPageContributors = [];
-              hasAcknowledgedWarning = false;
-              debugLog('Page changed, resetting contributor data');
-
-              button.dataset.lyricsUrl = url;
-              lastTaskId = newTaskId;
-              button.style.display = 'block';
-
-              // Fetch contributor data with debounce to ensure page is stable
-              debouncedFetchContributorData(url, 500);
-            }
-          }
-        }
-      }
-    }
-  });
-
-  // Start observing the document
-  observer.observe(document.body, { childList: true, subtree: true });
-  debugLog('Initial observer setup complete', {
-    url: window.location.href,
-    pathname: location.pathname,
-    search: location.search,
-    referrer: document.referrer
-  });
-
-  // Add new function to fetch contributor data with retry logic
-  let fetchContributorData = (lyricsUrl, retryCount = 0, maxRetries = 3) => {
-    const fetchKey = lyricsUrl;
-
-    // Prevent duplicate simultaneous fetches for the same URL
-    if (pendingFetches.has(fetchKey)) {
-      debugLog('Fetch already in progress for URL, returning existing promise:', lyricsUrl);
-      return pendingFetches.get(fetchKey);
-    }
-    const startTime = Date.now();
-    debugLog('Fetching contributor data:', {
-      url: lyricsUrl,
-      retryAttempt: retryCount,
-      maxRetries: maxRetries,
-      timestamp: new Date().toISOString(),
-      referrer: document.referrer,
-      currentPage: window.location.href
-    });
-    debugState.lastAction = 'fetchContributorData';
-    debugState.actionCount++;
-
-    // Extract song info from URL
-    const songInfo = {
-      url: lyricsUrl,
-      artistId: lyricsUrl.split('/lyrics/')[1]?.split('/')[0],
-      trackId: lyricsUrl.split('/lyrics/')[1]?.split('/')[1],
-      timestamp: new Date().toISOString(),
-      isPublicUrl: lyricsUrl.includes('www.musixmatch.com'),
-      isStudioUrl: lyricsUrl.includes('curators-beta.musixmatch.com')
-    };
-    debugLog('Song Info:', songInfo);
-
-    // Create the fetch promise
-    const fetchPromise = Promise.all([
-      fetchPermissionData(),
-      new Promise((resolve, reject) => {
-        GM_xmlhttpRequest({
-          method: 'GET',
-          url: lyricsUrl,
-          onload: res => {
-            try {
-              const text = res.responseText;
-
-              // Check if response is valid (not empty and contains expected data)
-              if (!text || text.length === 0) {
-                throw new Error('Empty response from server');
-              }
-
-              // Extract song metadata
-              const songTitleMatch = text.match(/"name":"([^"]+)"/);
-              const artistNameMatch = text.match(/"artistName":"([^"]+)"/);
-              const songMetadata = {
-                title: songTitleMatch ? songTitleMatch[1] : 'Unknown',
-                artist: artistNameMatch ? artistNameMatch[1] : 'Unknown',
-                url: lyricsUrl,
-                responseLength: text.length,
-                hasContributors: text.includes('"name":"') && text.includes('"role":"')
-              };
-              debugLog('Song Metadata:', songMetadata);
-
-              // Log raw contributor data
-              const rawContributorData = text.match(/"name":"(.*?)","role":"(.*?)","contributionType":"(.*?)","date":"(.*?)"/g);
-              debugLog('Raw Contributor Data:', {
-                matches: rawContributorData ? rawContributorData.map(match => {
-                  const [_, name, role, type, date] = match.match(/"name":"(.*?)","role":"(.*?)","contributionType":"(.*?)","date":"(.*?)"/);
-                  return { name, role, type, date };
-                }) : [],
-                totalMatches: rawContributorData ? rawContributorData.length : 0
-              });
-
-              const regex = /"name":"([^"]+)","role":"([^"]+)","contributionType":"([^"]+)","date":"([^"]+)"/g;
-              const newContributors = [];
-              let match;
-              while ((match = regex.exec(text)) !== null) {
-                const [_, name, role, type, date] = match;
-                if (name.includes("@") || name.toLowerCase().includes("freelance") || role === "mxm") continue;
-                // Replace "lyrics_missing" with "lyrics_sent" in the type
-                const displayType = type === "lyrics_missing" ? "lyrics_sent" : type;
-                newContributors.push({ name, role, type: displayType, date: new Date(date) });
-              }
-              newContributors.sort((a, b) => b.date - a.date);
-
-              // Log detailed scraping results
-              debugLog('Scraping Results:', {
-                song: songMetadata,
-                contributors: newContributors.map(c => ({
-                  name: c.name,
-                  role: c.role,
-                  type: c.type,
-                  date: c.date.toISOString()
-                })),
-                totalContributors: newContributors.length,
-                timestamp: new Date().toISOString(),
-                url: lyricsUrl,
-                responseStatus: res.status,
-                responseType: res.responseType
-              });
-
-              debugPerformance('Contributor data fetch', startTime);
-              resolve(newContributors);
-            } catch (error) {
-              debugError(error, {
-                responseText: res.responseText?.substring(0, 500), // Limit log size
-                songInfo,
-                url: lyricsUrl,
-                responseStatus: res.status,
-                responseType: res.responseType,
-                retryCount: retryCount
-              });
-              reject(error);
-            }
-          },
-          onerror: (error) => {
-            debugError(error, {
-              url: lyricsUrl,
-              songInfo,
-              errorType: error.type,
-              errorStatus: error.status,
-              retryCount: retryCount
-            });
-            reject(error);
-          }
-        });
-      })
-    ]).then(([permissions, newContributors]) => {
-      // Remove from pending fetches on success
-      pendingFetches.delete(fetchKey);
-
-      currentPageContributors = newContributors;
-      lastLyricsUrl = lyricsUrl;
-
-      // Log final results with permissions
-      debugLog('Final Results:', {
-        song: {
-          url: lyricsUrl,
-          title: newContributors[0]?.name || 'Unknown',
-          timestamp: new Date().toISOString()
+            if (res.status >= 400) throw new Error('Track page returned ' + res.status);
+            const languages = [];
+            const history = groupActivity(readHistory(res.responseText, trackId, languages));
+            resolve({ history, languages });
+          } catch (error) { reject(error); }
         },
-        contributors: newContributors.map(c => {
-          const keyExact = c.name.toLowerCase();
-          const keyInit = normalizeName(c.name);
-          const matchRows = permissions[keyExact] || permissions[keyInit] || [];
-
-          // Debug log for permission matching
-          debugLog('Permission matching:', {
-            originalName: c.name,
-            keyExact,
-            keyInit,
-            matchFound: matchRows.length > 0,
-            matchType: keyExact in permissions ? 'exact' : keyInit in permissions ? 'initials' : 'none'
-          });
-
-          return {
-            name: c.name,
-            role: c.role,
-            type: c.type,
-            date: c.date.toISOString(),
-            permission: matchRows[0]?.permission || 'unknown',
-            language: matchRows[0]?.language || 'unknown'
-          };
-        }),
-        totalContributors: newContributors.length,
-        permissionsFound: Object.keys(permissions).length,
-        url: lyricsUrl,
-        fetchDuration: Date.now() - startTime,
-        retryCount: retryCount
+        onerror: reject, ontimeout: () => reject(new Error('Track request timed out'))
       });
+    });
+  }
 
-      debugPerformance('Total contributor data processing', startTime);
-      return newContributors;
-    }).catch((error) => {
-      // Remove from pending fetches on error
-      pendingFetches.delete(fetchKey);
+  function fetchContributorData(url, { forcePermissions = false } = {}) {
+    if (pendingRequest) return pendingRequest;
+    const trackId = lastTaskId;
+    const requestGeneration = generation;
+    const current = () => generation === requestGeneration && activeTrack() === trackId;
+    const load = async () => {
+      const permissions = fetchPermissionData({ force: forcePermissions });
+      for (let attempt = 0; attempt < 4 && current(); attempt++) {
+        try {
+          const [{ history, languages }] = await Promise.all([loadHistory(url, trackId), permissions]);
+          if (!current()) return null;
+          trackLanguages = languages;
+          currentPageContributors = history;
+          lastLyricsUrl = url;
+          debugLog('Grouped contributor activity', history);
+          updateContributorDataCard();
+          return history;
+        } catch (error) {
+          if (!current()) return null;
+          debugError(error, { trackId, attempt });
+          if (attempt === 3) {
+            if (panel.style.display === 'block') showMessage('error');
+            return null;
+          }
+          await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
+        }
+      }
+      return null;
+    };
+    pendingRequest = load().finally(() => {
+      if (requestGeneration === generation) pendingRequest = null;
+    });
+    return pendingRequest;
+  }
 
-      // Retry logic with exponential backoff
-      if (retryCount < maxRetries) {
-        const delay = Math.min(1000 * Math.pow(2, retryCount), 5000); // Exponential backoff, max 5s
-        debugLog(`Fetch failed, retrying in ${delay}ms (attempt ${retryCount + 1}/${maxRetries}):`, {
-          url: lyricsUrl,
-          error: error.message || error,
-          delay: delay
-        });
+  async function refreshTrack() {
+    syncTrack();
+    const url = button.dataset.lyricsUrl;
+    if (!url || pendingRequest) return;
+    const token = ++activePanelFetchToken;
+    clearTimeout(fetchTimer);
+    showLoading();
+    const result = await fetchContributorData(url, { forcePermissions: true });
+    if (result && token === activePanelFetchToken && panel.style.display === 'block') {
+      renderContributors(result, true);
+    }
+  }
 
-        return new Promise((resolve) => {
-          setTimeout(() => {
-            resolve(fetchContributorData(lyricsUrl, retryCount + 1, maxRetries));
-          }, delay);
-        });
+  function syncTrack() {
+    const id = activeTrack();
+    if (id === lastTaskId) return;
+    activeControlsMenuCleanup?.();
+    document.querySelector("dialog.mxm-name")?.close();
+    generation++;
+    clearTimeout(fetchTimer);
+    pendingRequest = null;
+    dismissWarning?.();
+    trackLanguages = [];
+    currentPageContributors = [];
+    lastTaskId = id;
+    lastLyricsUrl = '';
+    confirmedSendButton = null;
+    updateContributorDataCard();
+    if (!id) {
+      button.style.display = panel.style.display = 'none';
+      delete button.dataset.lyricsUrl;
+      return;
+    }
+    const artistId = document.querySelector('a[href*="/artist/"]')?.href.match(/\/artist\/(\d+)/)?.[1] || '54823687';
+    const url = 'https://www.musixmatch.com/lyrics/' + artistId + '/' + encodeURIComponent(id);
+    button.dataset.lyricsUrl = url;
+    button.style.display = 'block';
+    if (panel.style.display === 'block') showLoading();
+    const token = generation;
+    fetchTimer = setTimeout(async () => {
+      if (token !== generation || id !== activeTrack() || pendingRequest || lastLyricsUrl === url) return;
+      const result = await fetchContributorData(url);
+      if (result && token === generation && panel.style.display === 'block') renderContributors(result, true);
+    }, 350);
+  }
+
+  // --- Controls, Context Menu & Overwrite Warning ---
+  const CONTROLS_STYLE_ID = 'mxm-controls-styles';
+  const injectControlsStyles = () => {
+    if (document.getElementById(CONTROLS_STYLE_ID)) return;
+    const styleEl = document.createElement('style');
+    styleEl.id = CONTROLS_STYLE_ID;
+    styleEl.textContent = `
+      @keyframes mxm-ctl-popup-in {
+        from { opacity: 0; transform: translate(-50%, -48%) scale(0.97); }
+        to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+      }
+      @keyframes mxm-ctl-menu-in {
+        from { opacity: 0; transform: translateY(4px) scale(0.97); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+      }
+      @keyframes mxm-ctl-toast-in {
+        from { opacity: 0; transform: translateY(-4px) scale(0.96); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+      }
+      @keyframes mxm-ctl-pop {
+        0% { transform: scale(0.78); }
+        60% { transform: scale(1.08); }
+        100% { transform: scale(1); }
+      }
+      @keyframes mxm-ctl-dot {
+        0%, 80%, 100% { opacity: 0.35; transform: translateY(0); }
+        40% { opacity: 1; transform: translateY(-3px); }
       }
 
-      // All retries exhausted
-      debugError(error, {
-        url: lyricsUrl,
-        lastLyricsUrl,
-        currentContributors: currentPageContributors,
-        songInfo,
-        fetchDuration: Date.now() - startTime,
-        retryCount: retryCount,
-        maxRetries: maxRetries
-      });
-      showMessage('⚠️ Failed to load contributor data after multiple attempts.', 'orange');
-      return null;
-    });
+      .mxm-header-controls .mxm-btn-icon {
+        position: static;
+        top: auto;
+        right: auto;
+        margin: 0;
+        padding: 0;
+        width: 29px;
+        height: 29px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--mxm-cv-text-secondary);
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+        flex: none;
+        transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+      }
+      .mxm-header-controls .mxm-btn-icon:hover {
+        background: var(--mxm-cv-hover);
+        color: var(--mxm-cv-text);
+        transform: none;
+      }
+      .mxm-header-controls .mxm-btn-icon:active {
+        transform: scale(0.92);
+      }
+      .mxm-header-controls .mxm-btn-icon:focus-visible {
+        outline: 2px solid var(--mxm-cv-accent);
+        outline-offset: 2px;
+      }
+      .mxm-header-controls .mxm-btn-icon svg,
+      .mxm-popup svg,
+      .mxm-menu svg {
+        display: inline-block;
+        vertical-align: middle;
+        flex: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        fill: none;
+      }
+      .mxm-header-controls .mxm-btn-icon svg {
+        width: 17px;
+        height: 17px;
+      }
+      .mxm-copy-btn[data-copied="true"] {
+        color: #10724e;
+      }
+      [data-mxm-theme="dark"] .mxm-copy-btn[data-copied="true"] {
+        color: #84e2bb;
+      }
+      .mxm-copy-check {
+        display: grid;
+        place-items: center;
+        animation: mxm-ctl-pop 160ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .mxm-copy-toast {
+        position: absolute;
+        top: 50px;
+        right: 16px;
+        padding: 4px 8px;
+        border-radius: 7px;
+        border: 1px solid var(--mxm-cv-border);
+        background: var(--mxm-cv-bg);
+        color: var(--mxm-cv-text);
+        font-family: -apple-system, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: 11.5px;
+        font-weight: 550;
+        line-height: 1.3;
+        white-space: nowrap;
+        box-shadow: 0 6px 16px -6px rgba(0, 0, 0, 0.22);
+        pointer-events: none;
+        z-index: 100002;
+        animation: mxm-ctl-toast-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+        transition: opacity 150ms ease, transform 150ms ease;
+      }
+      .mxm-copy-toast[data-leaving="true"] {
+        opacity: 0;
+        transform: translateY(-3px);
+      }
 
-    // Store the promise to prevent duplicates
-    pendingFetches.set(fetchKey, fetchPromise);
-    return fetchPromise;
+      @container (max-width: 286px) {
+        .mxm-panel-header .mxm-header-controls .mxm-btn-icon { width: 25px; }
+        .mxm-panel-header .mxm-panel-title { font-size: 15px; }
+      }
+
+      /* Panel loading state */
+      .mxm-loading-state {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 13px;
+        border-radius: 12px;
+        border: 1px solid var(--mxm-cv-border);
+        background: var(--mxm-cv-hover);
+        font-size: 13px;
+        color: var(--mxm-cv-text-secondary);
+      }
+      .mxm-loading-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .mxm-loading-dots span {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--mxm-cv-accent);
+        animation: mxm-ctl-dot 1s ease-in-out infinite;
+      }
+      .mxm-loading-dots span:nth-child(2) { animation-delay: 0.14s; }
+      .mxm-loading-dots span:nth-child(3) { animation-delay: 0.28s; }
+
+      /* Shared theme tokens for popup & menu roots */
+      .mxm-popup,
+      .mxm-menu,
+      .mxm-popup[data-mxm-theme="light"],
+      .mxm-menu[data-mxm-theme="light"] {
+        --mxm-cv-bg: #ffffff;
+        --mxm-cv-text: #222326;
+        --mxm-cv-text-secondary: #66686f;
+        --mxm-cv-border: #dedfe3;
+        --mxm-cv-hover: #f1f1f4;
+        --mxm-cv-accent: var(--mxm-paletteBrand100, #FC532E);
+        --mxm-ctl-well: #f7f7f9;
+        --mxm-ctl-divider: #eaeaed;
+        --mxm-ctl-ask: #905400;
+        --mxm-ctl-ask-bg: #fff0d5;
+        --mxm-ctl-no: #ad3434;
+        --mxm-ctl-no-bg: #ffebea;
+        --mxm-ctl-ok: #10724e;
+        --mxm-ctl-ok-bg: #e0f6ed;
+        --mxm-ctl-popup-shadow: 0 18px 48px -12px rgba(23, 23, 27, 0.24), 0 4px 12px rgba(23, 23, 27, 0.08);
+        --mxm-ctl-menu-shadow: 0 12px 32px -8px rgba(23, 23, 27, 0.2), 0 2px 6px rgba(23, 23, 27, 0.08);
+        box-sizing: border-box;
+        font-family: -apple-system, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: 14px;
+        line-height: 1.4;
+        color: var(--mxm-cv-text);
+        background: var(--mxm-cv-bg);
+        border: 1px solid var(--mxm-cv-border);
+        -webkit-font-smoothing: antialiased;
+        text-align: left;
+      }
+      .mxm-popup[data-mxm-theme="dark"],
+      .mxm-menu[data-mxm-theme="dark"] {
+        --mxm-cv-bg: #1f1f1f;
+        --mxm-cv-text: #ffffff;
+        --mxm-cv-text-secondary: #bdbdbd;
+        --mxm-cv-border: #343434;
+        --mxm-cv-hover: #303030;
+        --mxm-cv-accent: var(--mxm-paletteBrand100, #FC532E);
+        --mxm-ctl-well: #292929;
+        --mxm-ctl-divider: #333333;
+        --mxm-ctl-ask: #ffcb72;
+        --mxm-ctl-ask-bg: #46351e;
+        --mxm-ctl-no: #ff9d9a;
+        --mxm-ctl-no-bg: #482627;
+        --mxm-ctl-ok: #84e2bb;
+        --mxm-ctl-ok-bg: #163d31;
+        --mxm-ctl-popup-shadow: 0 20px 56px -12px rgba(0, 0, 0, 0.65), 0 4px 14px rgba(0, 0, 0, 0.35);
+        --mxm-ctl-menu-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.3);
+      }
+      .mxm-popup *,
+      .mxm-popup *::before,
+      .mxm-popup *::after,
+      .mxm-menu *,
+      .mxm-menu *::before,
+      .mxm-menu *::after {
+        box-sizing: border-box;
+      }
+
+      /* Context menu */
+      .mxm-menu {
+        position: fixed;
+        min-width: 212px;
+        max-width: min(253px, calc(100vw - 16px));
+        max-height: calc(100vh - 16px);
+        max-height: calc(100dvh - 16px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 6px;
+        border-radius: 13px;
+        box-shadow: var(--mxm-ctl-menu-shadow);
+        z-index: 10000002;
+        animation: mxm-ctl-menu-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .mxm-menu-item {
+        font: inherit;
+        font-size: 13px;
+        font-weight: 450;
+        line-height: 1.35;
+        letter-spacing: normal;
+        margin: 0;
+        padding: 10px;
+        width: 100%;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--mxm-cv-text);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        text-align: left;
+        cursor: pointer;
+        appearance: none;
+        transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+      }
+      .mxm-menu-item svg {
+        width: 16px;
+        height: 16px;
+        color: var(--mxm-cv-text-secondary);
+        transition: color 140ms ease;
+      }
+      .mxm-menu-item:hover,
+      .mxm-menu-item:focus-visible {
+        background: var(--mxm-cv-hover);
+        color: var(--mxm-cv-text);
+      }
+      .mxm-menu-item:hover svg,
+      .mxm-menu-item:focus-visible svg {
+        color: var(--mxm-cv-text);
+      }
+      .mxm-menu-item:active {
+        transform: scale(0.985);
+      }
+      .mxm-menu-item:focus-visible {
+        outline: 2px solid var(--mxm-cv-accent);
+        outline-offset: -2px;
+      }
+      .mxm-menu-item.is-debug-on svg {
+        color: var(--mxm-cv-accent);
+      }
+      .mxm-menu-dot {
+        margin-left: auto;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--mxm-cv-accent);
+        flex: none;
+      }
+      .mxm-menu-sep {
+        border: 0;
+        border-top: 1px solid var(--mxm-ctl-divider);
+        margin: 4px;
+      }
+
+      /* Overwrite warning popup */
+      .mxm-popup {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        width: calc(100vw - 24px);
+        max-width: 420px;
+        max-height: calc(100vh - 24px);
+        max-height: calc(100dvh - 24px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 20px;
+        border-radius: 17px;
+        box-shadow: var(--mxm-ctl-popup-shadow);
+        z-index: 10000001;
+        scrollbar-width: thin;
+        scrollbar-color: var(--mxm-cv-border) transparent;
+        animation: mxm-ctl-popup-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .mxm-popup::-webkit-scrollbar { width: 6px; }
+      .mxm-popup::-webkit-scrollbar-thumb {
+        background: var(--mxm-cv-border);
+        border-radius: 8px;
+      }
+      .mxm-popup::-webkit-scrollbar-track { background: transparent; }
+      .mxm-popup-sign {
+        display: grid;
+        place-items: center;
+        width: 40px;
+        height: 40px;
+        border-radius: 12px;
+        background: var(--mxm-ctl-ask-bg);
+        color: var(--mxm-ctl-ask);
+      }
+      .mxm-popup-sign.is-no {
+        background: var(--mxm-ctl-no-bg);
+        color: var(--mxm-ctl-no);
+      }
+      .mxm-popup-sign.is-yes {
+        background: var(--mxm-ctl-ok-bg);
+        color: var(--mxm-ctl-ok);
+      }
+      .mxm-popup-sign.is-unknown {
+        background: var(--mxm-cv-hover);
+        color: var(--mxm-cv-text-secondary);
+      }
+      .mxm-popup-sign svg {
+        width: 22px;
+        height: 22px;
+      }
+      .mxm-popup-title {
+        margin: 13px 0 6px;
+        font-size: 20px;
+        font-family: gordita-bold, -apple-system, system-ui, sans-serif;
+        font-weight: 400;
+        letter-spacing: normal;
+        line-height: 1.3;
+        color: var(--mxm-cv-text);
+      }
+      .mxm-popup-desc {
+        margin: 0 0 16px;
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--mxm-cv-text-secondary);
+        overflow-wrap: anywhere;
+      }
+      .mxm-popup-desc b {
+        color: var(--mxm-cv-text);
+        font-weight: 600;
+      }
+      .mxm-popup-well {
+        padding: 13px;
+        border: 1px solid var(--mxm-ctl-divider);
+        border-radius: 12px;
+        background: var(--mxm-ctl-well);
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .mxm-popup-group + .mxm-popup-group {
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid var(--mxm-ctl-divider);
+      }
+      .mxm-popup-line {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-bottom: 5px;
+      }
+      .mxm-popup-line:last-child {
+        margin-bottom: 0;
+      }
+      .mxm-popup-label {
+        color: var(--mxm-cv-text-secondary);
+      }
+      .mxm-popup-value {
+        color: var(--mxm-cv-text);
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .mxm-popup-pills {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        justify-content: flex-end;
+      }
+      .mxm-popup-note {
+        text-align: left;
+        margin: 7px 0 0;
+        color: var(--mxm-cv-text);
+        font-size: 13px;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+      .mxm-popup-group .mxm-popup-note:first-child {
+        margin-top: 0;
+      }
+      .mxm-popup-links {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .mxm-popup-links:first-child {
+        margin-top: 0;
+      }
+      .mxm-popup-actions {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin-top: 18px;
+      }
+      .mxm-popup-btn {
+        font: inherit;
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        padding: 10px 8px;
+        border-radius: 9px;
+        font-size: 13px;
+        font-weight: 550;
+        line-height: 1.35;
+        cursor: pointer;
+        appearance: none;
+        border: 1px solid var(--mxm-cv-border);
+        background: var(--mxm-cv-bg);
+        color: var(--mxm-cv-text);
+        transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 140ms ease;
+      }
+      .mxm-popup-btn-secondary:hover {
+        background: var(--mxm-cv-hover);
+        box-shadow: none;
+        transform: none;
+      }
+      .mxm-popup-btn-primary {
+        border-color: transparent;
+        background: var(--mxm-paletteBrand100, #FC532E);
+        color: #ffffff;
+        font-weight: 600;
+      }
+      .mxm-popup-btn-primary:hover {
+        background: #DF4323;
+        box-shadow: none;
+        transform: none;
+      }
+      .mxm-popup-btn:active {
+        transform: scale(0.98);
+      }
+      .mxm-popup-btn:focus-visible {
+        outline: 2px solid var(--mxm-cv-accent);
+        outline-offset: 2px;
+      }
+      .mxm-popup-legal {
+        display: block;
+        margin-top: 14px;
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--mxm-cv-text-secondary);
+      }
+
+      @media (max-width: 360px) {
+        .mxm-popup { padding: 16px; }
+        .mxm-popup-well { padding: 11px; }
+        .mxm-popup-btn { padding: 10px 6px; }
+      }
+      @media (max-height: 460px) {
+        .mxm-popup { padding: 16px; }
+        .mxm-popup-sign { width: 34px; height: 34px; border-radius: 10px; }
+        .mxm-popup-sign svg { width: 19px; height: 19px; }
+        .mxm-popup-title { margin: 10px 0 5px; }
+        .mxm-popup-desc { margin-bottom: 12px; }
+        .mxm-popup-actions { margin-top: 14px; }
+        .mxm-popup-legal { margin-top: 10px; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .mxm-popup,
+        .mxm-menu,
+        .mxm-copy-toast,
+        .mxm-copy-check,
+        .mxm-loading-dots span,
+        .mxm-popup-btn,
+        .mxm-menu-item,
+        .mxm-header-controls .mxm-btn-icon,
+        .mxm-fade-in {
+          animation: none !important;
+          transition: none !important;
+        }
+        .mxm-loading-dots span { opacity: 0.7; }
+      }
+    `;
+    document.head.appendChild(styleEl);
+  };
+  injectControlsStyles();
+
+  let activePanelFetchToken = 0;
+  let activeControlsMenuCleanup = null;
+
+  const syncControlsTheme = () => {
+    const theme = isDark ? 'dark' : 'light';
+    syncThemeToggle();
+    document.querySelectorAll('.mxm-popup, .mxm-menu').forEach((el) => {
+      el.setAttribute('data-mxm-theme', theme);
+    });
+  };
+
+  const writeTextToClipboard = async (text) => {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (err) {
+        debugError(err, { context: 'clipboard.writeText' });
+      }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;top:0;left:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (err) {
+      debugError(err, { context: 'execCommand.copy' });
+    } finally {
+      ta.remove();
+    }
+    return ok;
+  };
+
+  const showCopyToast = (targetPanel, message) => {
+    targetPanel.querySelector('.mxm-copy-toast')?.remove();
+    const toast = document.createElement('div');
+    toast.className = 'mxm-copy-toast';
+    toast.setAttribute('role', 'status');
+    toast.textContent = message;
+    targetPanel.querySelector('.mxm-panel-header').appendChild(toast);
+    setTimeout(() => {
+      if (!toast.isConnected) return;
+      toast.setAttribute('data-leaving', 'true');
+      setTimeout(() => toast.remove(), 160);
+    }, 1340);
   };
 
   // Helper to handle click outside to close panel
   const setupClickOutsideClose = (panel, button, themeToggle) => {
-    // Remove existing listener if any (to avoid duplicates)
     if (panel._clickOutsideHandler) {
       document.removeEventListener('click', panel._clickOutsideHandler);
     }
+    if (panel._clickOutsideTimer) {
+      clearTimeout(panel._clickOutsideTimer);
+    }
 
     const clickOutsideHandler = (e) => {
-      // If panel is hidden, do nothing
       if (panel.style.display === 'none') return;
-
-      // If click is NOT inside panel AND NOT inside the main button AND NOT inside theme toggle
+      if (e.target.closest?.('.mxm-menu, .mxm-popup')) return;
       if (!panel.contains(e.target) && !button.contains(e.target) && (!themeToggle || !themeToggle.contains(e.target))) {
         panel.style.display = 'none';
       }
     };
 
-    // Store reference to remove later if needed
     panel._clickOutsideHandler = clickOutsideHandler;
-    // Add new listener (using capture phase to catch all clicks?) -  bubble is fine
-    // need to make sure this doesn't fire immediately if this render was triggered by a click
-    setTimeout(() => {
+    panel._clickOutsideTimer = setTimeout(() => {
+      panel._clickOutsideTimer = null;
       document.addEventListener('click', clickOutsideHandler);
     }, 100);
   };
 
-  // Helper for rendering header controls (Close, Theme, Copy)
+  // Helper for rendering header controls (Theme, Copy, Close)
   const renderHeaderControls = (panel) => {
-    // Check if controls already exist to avoid duplication
     if (panel.querySelector('.mxm-header-controls')) return;
 
     const controls = document.createElement('div');
     controls.className = 'mxm-header-controls';
-    controls.style = 'position: absolute; top: 12px; right: 12px; display: flex; align-items: center; gap: 8px; z-index: 100000;';
 
-    // Move existing themeToggle to controls if it's attached elsewhere
+    // Reuse existing themeToggle inside header flex bar
     if (themeToggle.parentNode && themeToggle.parentNode !== controls) {
       themeToggle.parentNode.removeChild(themeToggle);
     }
-    // Reset positioning for flexbox
+    themeToggle.type = 'button';
     themeToggle.style.position = 'static';
     themeToggle.style.margin = '0';
-    themeToggle.style.width = '24px';
-    themeToggle.style.height = '24px';
-    themeToggle.style.fontSize = '14px';
+    themeToggle.classList.add('mxm-btn-icon');
+    syncControlsTheme();
+    if (!themeToggle._mxmControlsBound) {
+      themeToggle.addEventListener('click', () => queueMicrotask(syncControlsTheme));
+      themeToggle._mxmControlsBound = true;
+    }
     controls.appendChild(themeToggle);
 
-    // Copy Abstract Button
+    // Copy Track ID Button
     const copyBtn = document.createElement('button');
-    copyBtn.textContent = '📋';
-    copyBtn.className = 'mxm-btn-icon';
-    copyBtn.title = 'Copy abstrack';
-    copyBtn.style = 'font-size: 14px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;';
+    copyBtn.type = 'button';
+    copyBtn.className = 'mxm-btn-icon mxm-copy-btn';
+    copyBtn.title = 'Copy track ID';
+    copyBtn.setAttribute('aria-label', 'Copy track ID');
+    copyBtn.innerHTML = mxIcon('clip');
     copyBtn.onclick = async (e) => {
       e.stopPropagation();
-      try {
-        await navigator.clipboard.writeText(lastTaskId || '');
-        const popup = document.createElement('div');
-        popup.textContent = 'Copied!';
-        popup.style = `
-          position: absolute;
-          background: var(--mxm-cv-bg);
-          color: var(--mxm-cv-text);
-          border: 1px solid var(--mxm-cv-border);
-          border-radius: 4px;
-          padding: 4px 8px;
-          font-size: 12px;
-          box-shadow: 0 2px 8px var(--mxm-cv-shadow);
-          opacity: 1;
-          z-index: 100002;
-          pointer-events: none;
-          white-space: nowrap;
-          top: 36px;
-          right: 30px;
-          animation: mxm-fade-in 0.2s ease-out;
-        `;
-
-        panel.appendChild(popup);
-
-        setTimeout(() => popup.remove(), 1500);
-      } catch (err) { console.error(err); }
+      const trackId = lastTaskId || new URLSearchParams(location.search).get('commontrack_id') || '';
+      if (!trackId) {
+        showCopyToast(panel, 'No track ID');
+        return;
+      }
+      const ok = await writeTextToClipboard(trackId);
+      if (!ok) {
+        showCopyToast(panel, 'Copy failed');
+        return;
+      }
+      if (copyBtn._resetTimer) clearTimeout(copyBtn._resetTimer);
+      copyBtn.dataset.copied = 'true';
+      copyBtn.title = 'Copied track ID';
+      copyBtn.setAttribute('aria-label', 'Copied track ID');
+      copyBtn.innerHTML = `<span class="mxm-copy-check">${mxIcon('check')}</span>`;
+      showCopyToast(panel, 'Copied!');
+      copyBtn._resetTimer = setTimeout(() => {
+        copyBtn._resetTimer = null;
+        if (!copyBtn.isConnected) return;
+        delete copyBtn.dataset.copied;
+        copyBtn.title = 'Copy track ID';
+        copyBtn.setAttribute('aria-label', 'Copy track ID');
+        copyBtn.innerHTML = mxIcon('clip');
+      }, 1500);
     };
     controls.appendChild(copyBtn);
 
     // Close Button
     const closeBtn = document.createElement('button');
-    closeBtn.textContent = '✖';
+    closeBtn.type = 'button';
     closeBtn.className = 'mxm-btn-icon';
     closeBtn.title = 'Close';
-    closeBtn.style = 'font-size: 16px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;';
-    closeBtn.onclick = () => panel.style.display = 'none';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.innerHTML = mxIcon('x');
+    closeBtn.onclick = (e) => {
+      e.stopPropagation();
+      panel.style.display = 'none';
+    };
     controls.appendChild(closeBtn);
 
-    panel.appendChild(controls);
+    panel.querySelector('.mxm-panel-header').appendChild(controls);
   };
 
   button.onclick = async () => {
+    syncTrack();
+    const requestToken = ++activePanelFetchToken;
     const lyricsURL = button.dataset.lyricsUrl;
     const currentTaskId = new URLSearchParams(window.location.search).get('commontrack_id');
-    if (!location.pathname.startsWith('/tool')) {
-      showMessage(`❌ Contributors only available on <code>/tool</code> pages.`, 'red');
-      renderHeaderControls(panel);
-      return;
-    }
-    if (!lyricsURL || currentTaskId !== lastTaskId) {
-      showMessage(`⚠️ Please open the track info tab first to load contributor data for this song. - NOTE: If you see this error message, you encountered an extremely rare bug! Please report it to Bryce ASAP. Thx :)!`);
-      renderHeaderControls(panel);
-      return;
-    }
+    if (!lyricsURL || !currentTaskId || currentTaskId !== lastTaskId || !activeTrack()) return;
 
-    // Always show the panel first with animation
+    // Show panel with entrance animation
     panel.style.display = 'block';
     panel.classList.remove('mxm-fade-in');
-    void panel.offsetWidth; // trigger reflow
+    void panel.offsetWidth;
     panel.classList.add('mxm-fade-in');
 
-    panel.innerHTML = ''; // Clear panel
-    renderHeaderControls(panel);
+    panel.innerHTML = '';
 
-    // If we don't have data yet, show loading and fetch it
+    // Show loading state and fetch when no data is cached for the current track
     if (currentPageContributors.length === 0) {
-      // show loading state with new animation
-      const loadingContent = document.createElement('div');
-      loadingContent.innerHTML = `<strong style="font-size: 1.3em;">Contributors</strong><br><br>
-        <div class="mxm-fade-in" style="display:flex; align-items:center; gap:12px; font-size: 14px; color: var(--mxm-cv-text-secondary);">
-          <div class="mxm-loading-dots">
-            <span></span>
-            <span></span>
-            <span></span>
-          </div>
-          Loading contributors...
-        </div>`;
-      panel.appendChild(loadingContent);
+      showLoading();
 
-      // Try to fetch the data
-      const contributors = await fetchContributorData(lyricsURL);
-      if (contributors) {
-
-        renderContributors(contributors, false);
+      const fetchedContributors = await fetchContributorData(lyricsURL);
+      const liveTaskId = new URLSearchParams(window.location.search).get('commontrack_id');
+      if (
+        requestToken !== activePanelFetchToken ||
+        lyricsURL !== button.dataset.lyricsUrl ||
+        currentTaskId !== lastTaskId ||
+        liveTaskId !== currentTaskId ||
+        !location.pathname.startsWith('/tool') ||
+        panel.style.display === 'none'
+      ) {
+        debugLog('Ignoring stale contributor fetch result', { lyricsURL, currentTaskId, liveTaskId, lastTaskId });
+        return;
+      }
+      if (fetchedContributors) {
+        renderContributors(fetchedContributors, false);
       }
       return;
     }
 
-    // If we have data, render it immediately
     renderContributors(currentPageContributors, false);
+    if (!isPermissionCacheFresh() && !permissionFetchPromise) {
+      const expectedVersion = permissionVersion;
+      fetchPermissionData().then(() => {
+        if (permissionVersion === expectedVersion) return;
+        updateContributorDataCard();
+        if (
+          requestToken !== activePanelFetchToken ||
+          currentTaskId !== activeTrack() ||
+          panel.style.display === 'none' ||
+          currentPageContributors.length === 0
+        ) return;
+        const searchOpen = Boolean(panel.querySelector('#mxm-search-tools:not([hidden])'));
+        const disclosureOpen = Boolean(panel.querySelector('.mxm-disclosure.is-open'));
+        if (lastPermissionRowsChanged && !searchOpen && !disclosureOpen) {
+          renderContributors(currentPageContributors, true);
+        } else {
+          syncPermissionBanner();
+        }
+      });
+    }
   };
 
-  // Move menuItems definition to top-level scope so it's accessible in the event handler
+  // Studio only shows the signed-in name in the missions account menu.
+  // Open that UI in a temporary same-origin frame only while Set My Name is open.
+  async function detectStudioName(dialog) {
+    const frame = document.createElement('iframe');
+    frame.name = 'mxm-profile-preview';
+    frame.setAttribute('aria-hidden', 'true');
+    frame.tabIndex = -1;
+    frame.style.cssText = 'position:fixed;left:-1500px;top:0;width:1280px;height:720px;visibility:hidden;pointer-events:none';
+    frame.src = '/missions';
+    document.body.appendChild(frame);
+    try {
+      let opened = false;
+      for (let i = 0; i < 40 && dialog.open; i++) {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        const doc = frame.contentDocument;
+        if (!dialog.open || !doc || doc.location.pathname !== '/missions') continue;
+        const marker = [...doc.querySelectorAll('[dir="auto"]')].find(el => /^Logged in with\b/i.test(el.textContent.trim()));
+        if (marker) return marker.previousElementSibling?.textContent.trim() || '';
+        if (opened) continue;
+        const avatar = [...doc.querySelectorAll('[style*="background-image"]')].find(el => {
+          const r = el.getBoundingClientRect();
+          return r.width === 36 && r.height === 36 && r.top >= 0 && r.top < 32 && r.left > 1180;
+        });
+        if (avatar) { opened = true; avatar.click(); }
+      }
+    } catch (error) { debugError(error, { context: 'Studio profile' }); }
+    finally { frame.remove(); }
+    return '';
+  }
+
+  function editDisplayName() {
+    const saved = (localStorage.getItem('mxmMyName') || '').trim();
+    const dialog = document.createElement('dialog');
+    dialog.className = 'mxm-popup mxm-name';
+    dialog.dataset.mxmTheme = isDark ? 'dark' : 'light';
+    dialog.setAttribute('aria-labelledby', 'mxm-name-title');
+    dialog.innerHTML = `
+      <form method="dialog">
+        <h2 id="mxm-name-title" class="mxm-popup-title">Set my name</h2>
+        <p class="mxm-name-help">Use your exact name from the permission sheet. The viewer skips overwrite warnings on your own contributions in this browser.</p>
+        <label for="mxm-name-input">Musixmatch name</label>
+        <input class="mxm-field" id="mxm-name-input" autocomplete="off" autofocus>
+        <div class="mxm-name-detected" hidden>
+          <span class="mxm-name-detected-text"></span>
+          <button type="button" class="mxm-name-use" data-use-detected>Use</button>
+        </div>
+        <p class="mxm-name-note" role="status" hidden></p>
+        <div class="mxm-popup-actions">
+          <button type="button" class="mxm-popup-btn mxm-popup-btn-secondary" data-clear>Clear</button>
+          <button type="button" class="mxm-popup-btn mxm-popup-btn-secondary" data-cancel>Cancel</button>
+          <button type="submit" class="mxm-popup-btn mxm-popup-btn-primary">Save</button>
+        </div>
+      </form>`;
+    const input = dialog.querySelector('input');
+    input.value = saved;
+    const save = dialog.querySelector('[type="submit"]');
+    const suggestion = dialog.querySelector('.mxm-name-detected');
+    const note = dialog.querySelector('.mxm-name-note');
+    let edited = false;
+    let detected = '';
+    const sync = () => {
+      save.disabled = !input.value.trim();
+      suggestion.hidden = !detected || input.value.trim() === detected;
+    };
+    input.oninput = () => { edited = true; sync(); };
+    sync();
+    const clear = dialog.querySelector('[data-clear]');
+    clear.hidden = !saved;
+    clear.onclick = () => { localStorage.removeItem('mxmMyName'); dialog.close(); };
+    dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+    dialog.querySelector('form').onsubmit = () => {
+      const value = input.value.trim();
+      if (!value || value.toLowerCase() === 'remove') localStorage.removeItem('mxmMyName');
+      else localStorage.setItem('mxmMyName', value);
+    };
+    dialog.onclose = () => { dialog.remove(); button.focus({preventScroll:true}); };
+    dialog.onkeydown = e => e.stopPropagation();
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    input.select();
+    note.hidden = false;
+    note.textContent = 'Checking your Studio name…';
+    detectStudioName(dialog).then(name => {
+      if (!dialog.open) return;
+      detected = name;
+      if (!name) {
+        note.textContent = 'Couldn’t detect your name. Enter it manually.';
+        return;
+      }
+      const useName = () => {
+        input.value = name;
+        note.textContent = 'Confirm your Studio name with Save.';
+        sync();
+      };
+      suggestion.querySelector('span').textContent = 'Studio name · ' + name;
+      suggestion.querySelector('button').onclick = useName;
+      note.textContent = '';
+      if (!saved && !edited) useName();
+      sync();
+    });
+  }
+
   const menuItems = (menu, event, button) => [
-    { text: '🌐 Visit Website', url: 'https://bryyce19.github.io/mxm-contribs/' },
-    { text: '📚 Documentation', url: 'https://bryyce19.github.io/mxm-contribs/guide' },
+    { text: 'Visit Website', icon: 'site', url: 'https://bryyce19.github.io/mxm-contribs/' },
+    { text: 'Documentation', icon: 'book', url: 'https://bryyce19.github.io/mxm-contribs/guide' },
     {
-      text: debugMode ? '🔴 Disable Debug Mode' : '🟢 Enable Debug Mode', action: () => {
+      text: debugMode ? 'Disable Debug Mode' : 'Enable Debug Mode',
+      icon: 'bug',
+      separatorBefore: true,
+      isDebugActive: debugMode,
+      action: () => {
         debugMode = !debugMode;
         debugLog('Debug mode', debugMode ? 'enabled' : 'disabled');
-        // Just close the menu; label will update next time menu is opened
       }
     },
     {
-      text: '🙋‍♂️ Set My Name', action: () => {
-        const currentName = localStorage.getItem('mxmMyName') || '';
-        const name = prompt('Enter your Musixmatch name as it appears on the permission to overwrite spreadsheet:\n(Type REMOVE to clear your name)', currentName);
-        if (name === null) return; // Cancelled
-        if (!name.trim() || name.trim().toLowerCase() === 'remove') {
-          localStorage.removeItem('mxmMyName');
-          alert('Your name has been removed.');
-        } else {
-          localStorage.setItem('mxmMyName', name.trim());
-          alert('Your name has been saved!');
-        }
-      }
+      text: 'Set My Name',
+      icon: 'profile',
+      action: editDisplayName
     },
     {
-      text: '📏 Reset Panel Size', action: () => {
+      text: 'Reset Panel Size',
+      icon: 'size',
+      action: () => {
         panel.style.width = '360px';
         localStorage.removeItem('mxmPanelWidth');
       }
-    },
-
+    }
   ];
 
-  // add context menu to button
+  // Context menu on launcher button
   button.addEventListener('contextmenu', (e) => {
     e.preventDefault();
+    if (activeControlsMenuCleanup) activeControlsMenuCleanup();
+
     const menu = document.createElement('div');
-    menu.className = 'mxm-context-menu mxm-fade-in';
+    menu.className = 'mxm-menu';
+    menu.setAttribute('role', 'menu');
     menu.setAttribute('data-mxm-theme', isDark ? 'dark' : 'light');
 
-    // calculate if menu should appear to the left
-    const menuWidth = 200; // approximate width of menu
-    const shouldShowLeft = e.clientX + menuWidth > window.innerWidth;
+    const cleanupMenu = () => {
+      if (menu.parentNode) menu.parentNode.removeChild(menu);
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('contextmenu', onDocContextMenu);
+      document.removeEventListener('keydown', onDocKeydown);
+      window.removeEventListener('resize', cleanupMenu);
+      if (activeControlsMenuCleanup === cleanupMenu) activeControlsMenuCleanup = null;
+    };
 
-    // Calculate vertical position to prevent cutoff at bottom
-    const menuHeight = 44 * menuItems(menu, e, button).length; // estimate 44px per item
-    let top = e.clientY;
-    if (top + menuHeight > window.innerHeight) {
-      top = window.innerHeight - menuHeight - 10; // 10px margin from bottom
-      if (top < 0) top = 10; // 10px margin from top if too high
-    }
-
-    // Set dynamic position
-    menu.style.top = `${top}px`;
-    menu.style.left = `${shouldShowLeft ? (e.clientX - menuWidth) : e.clientX}px`;
-
-    menuItems(menu, e, button).forEach(item => {
-      const div = document.createElement('div');
-      div.className = 'mxm-context-item';
-      div.textContent = item.text;
-
-      div.onclick = (ev) => {
+    const items = menuItems(menu, e, button);
+    const itemButtons = [];
+    items.forEach((item) => {
+      if (item.separatorBefore) {
+        const sep = document.createElement('hr');
+        sep.className = 'mxm-menu-sep';
+        sep.setAttribute('role', 'separator');
+        menu.appendChild(sep);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = item.isDebugActive ? 'mxm-menu-item is-debug-on' : 'mxm-menu-item';
+      btn.setAttribute('role', 'menuitem');
+      const label = document.createElement('span');
+      label.textContent = item.text;
+      if (item.icon) btn.innerHTML = mxIcon(item.icon);
+      btn.appendChild(label);
+      if (item.isDebugActive) {
+        const dot = document.createElement('span');
+        dot.className = 'mxm-menu-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        btn.appendChild(dot);
+      }
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        cleanupMenu();
         if (item.url) {
-          window.open(item.url, '_blank');
+          window.open(item.url, '_blank', 'noopener,noreferrer');
         } else if (item.action) {
           item.action(ev);
         }
-        if (menu.parentNode) {
-          document.body.removeChild(menu);
-        }
       };
-      menu.appendChild(div);
+      menu.appendChild(btn);
+      itemButtons.push(btn);
     });
 
+    // Append off-corner briefly in same turn to measure exact dimensions
+    menu.style.left = '0px';
+    menu.style.top = '0px';
     document.body.appendChild(menu);
 
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target) && menu.parentNode) {
-        document.body.removeChild(menu);
-        document.removeEventListener('click', closeMenu);
+    const margin = 8;
+    const menuWidth = menu.offsetWidth;
+    const menuHeight = menu.offsetHeight;
+    const isKeyboard = e.clientX === 0 && e.clientY === 0;
+    const btnRect = button.getBoundingClientRect();
+    const anchorX = isKeyboard ? btnRect.right : e.clientX;
+    const anchorY = isKeyboard ? btnRect.top - 8 : e.clientY;
+
+    let left = anchorX;
+    let originX = 'left';
+    if (isKeyboard || left + menuWidth > window.innerWidth - margin) {
+      left = anchorX - menuWidth;
+      originX = 'right';
+    }
+    left = Math.max(margin, Math.min(left, window.innerWidth - menuWidth - margin));
+
+    let top = anchorY;
+    let originY = 'top';
+    if (isKeyboard || top + menuHeight > window.innerHeight - margin) {
+      top = anchorY - menuHeight;
+      originY = 'bottom';
+    }
+    top = Math.max(margin, Math.min(top, window.innerHeight - menuHeight - margin));
+
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    menu.style.transformOrigin = `${originY} ${originX}`;
+
+    const onDocClick = (ev) => {
+      if (!menu.contains(ev.target)) cleanupMenu();
+    };
+    const onDocContextMenu = (ev) => {
+      if (!menu.contains(ev.target) && !button.contains(ev.target)) cleanupMenu();
+    };
+    const onDocKeydown = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        cleanupMenu();
+        button.focus({ preventScroll: true });
+        return;
+      }
+      if (!itemButtons.length) return;
+      const idx = itemButtons.indexOf(document.activeElement);
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        itemButtons[(idx + 1 + itemButtons.length) % itemButtons.length].focus();
+      } else if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        itemButtons[(idx - 1 + itemButtons.length) % itemButtons.length].focus();
+      } else if (ev.key === 'Home') {
+        ev.preventDefault();
+        itemButtons[0].focus();
+      } else if (ev.key === 'End') {
+        ev.preventDefault();
+        itemButtons[itemButtons.length - 1].focus();
       }
     };
 
-    setTimeout(() => document.addEventListener('click', closeMenu), 0);
+    if (isKeyboard && itemButtons.length) {
+      itemButtons[0].focus({ preventScroll: true });
+    }
+
+    activeControlsMenuCleanup = cleanupMenu;
+    setTimeout(() => {
+      if (activeControlsMenuCleanup !== cleanupMenu) return;
+      document.addEventListener('click', onDocClick);
+      document.addEventListener('contextmenu', onDocContextMenu);
+      document.addEventListener('keydown', onDocKeydown);
+      window.addEventListener('resize', cleanupMenu);
+    }, 0);
   });
 
-  // add overwrite confirmation popup
+  const buildPopupLinkPairs = (rows) => {
+    const mxLinks = [...new Set(rows.map((r) => mxSafeUrl(r.musixmatch_link)).filter(Boolean))];
+    const slLinks = [...new Set(rows.map((r) => mxSafeUrl(r.slack_link)).filter(Boolean))];
+    const count = Math.max(mxLinks.length, slLinks.length);
+    const pairs = [];
+    for (let i = 0; i < count; i++) {
+      pairs.push({ musixmatch_link: mxLinks[i] || '', slack_link: slLinks[i] || '' });
+    }
+    return pairs;
+  };
+
+  // Overwrite confirmation popup
   const createOverwritePopup = (contributorName, permission) => {
-    // Debug log the popup creation
+    const safeName = String(contributorName || '');
+    const keyExact = safeName.toLowerCase();
+    const keyInit = normalizeName(safeName);
+    const rawPerm = normalizePermission(permission);
+    const permVariant = rawPerm === 'ask'
+      ? 'ask'
+      : rawPerm === 'no / notify'
+        ? 'notify'
+        : rawPerm === 'yes'
+          ? 'yes'
+          : rawPerm === 'no'
+            ? 'no'
+            : 'unknown';
+    const permIcon = permVariant === 'notify' ? 'alert' : permVariant === 'unknown' ? 'info' : permVariant;
+
     debugLog('Creating overwrite popup:', {
-      contributorName,
-      permission,
-      keyExact: contributorName.toLowerCase(),
-      keyInit: normalizeName(contributorName)
+      contributorName: safeName,
+      permission: rawPerm,
+      keyExact,
+      keyInit
     });
 
     const popup = document.createElement('div');
     popup.className = 'mxm-popup';
+    popup.setAttribute('role', 'alertdialog');
+    popup.setAttribute('aria-modal', 'true');
+    popup.setAttribute('aria-labelledby', 'mxm-overwrite-title');
+    popup.setAttribute('aria-describedby', 'mxm-overwrite-desc');
+    popup.setAttribute('data-mxm-theme', isDark ? 'dark' : 'light');
 
-    // Remove inline style injection as we use global STYLES now
-
-    // get contributor details
-    const keyExact = contributorName.toLowerCase();
-    const keyInit = normalizeName(contributorName);
-    const matchRows = permissionData[keyExact] || permissionData[keyInit] || [];
-    // icon logic replaced by below
-
-    let iconHTML;
-    if (permission === 'no') {
-      iconHTML = '<i class="fas fa-ban mxm-popup-icon" style="color: #ff4444; font-size: 42px;"></i>';
-    } else if (permission === 'ask') {
-      iconHTML = '<i class="fas fa-hand-paper mxm-popup-icon" style="color: #ffbb00; font-size: 42px;"></i>';
-    } else {
-      iconHTML = '<i class="fas fa-exclamation-circle mxm-popup-icon" style="color: #2ecc71; font-size: 42px;"></i>';
-    }
-
-    // Group entries by language
-    const languageGroups = {};
-    matchRows.forEach(row => {
-      if (row.language) {
-        if (!languageGroups[row.language]) {
-          languageGroups[row.language] = [];
-        }
-        languageGroups[row.language].push(row);
-      }
+    const matchRows = relevantRows(mxGetPermissionRows(contributorName));
+    const groups = new Map();
+    matchRows.forEach((row) => {
+      const lang = String(row.language || '').trim();
+      if (!groups.has(lang)) groups.set(lang, []);
+      groups.get(lang).push(row);
     });
 
-    // Create language sections
-    // Create language sections using Contact Card style
-    const languageSections = Object.entries(languageGroups).map(([language, entries], index) => {
-      const notes = entries.map(entry => entry.note).filter(Boolean);
-      const uniqueNotes = [...new Set(notes)];
+    const groupEntries = Array.from(groups.entries()).map(([language, rows]) => ({
+      language,
+      rows,
+      perms: [...new Set(rows.map((r) => normalizePermission(r.permission)).filter(Boolean))],
+      notes: [...new Set(rows.map((r) => String(r.note || '').trim()).filter(Boolean))],
+      linkPairs: buildPopupLinkPairs(rows)
+    }));
 
-      return `
-        <div class="mxm-contact-row">
-          <div class="mxm-contact-icon"><i class="fas fa-language"></i></div>
-          <div class="mxm-contact-content">
-            <span class="mxm-contact-label">Language</span>
-            <span class="mxm-contact-value">${language}</span>
-          </div>
-        </div>
-        
-        ${uniqueNotes.length > 0 ? `
-          <div class="mxm-contact-row">
-            <div class="mxm-contact-icon"><i class="fas fa-sticky-note"></i></div>
-            <div class="mxm-contact-content">
-              <span class="mxm-contact-label">Note</span>
-              ${uniqueNotes.map(note => `<div style="margin-bottom:4px;">${note}</div>`).join('')}
-            </div>
-          </div>
-        ` : ''}
-        ${index < Object.keys(languageGroups).length - 1 ? '<div style="height:1px; background:var(--mxm-cv-border); margin: 8px 0 12px 0;"></div>' : ''}
-      `;
-    }).join('');
+    const nonEmptyLinkSigs = new Set(
+      groupEntries.filter((g) => g.linkPairs.length > 0).map((g) => JSON.stringify(g.linkPairs))
+    );
+    const showLinksPerGroup = nonEmptyLinkSigs.size > 1;
+    const sharedLinkPairs = showLinksPerGroup ? [] : buildPopupLinkPairs(matchRows);
 
-    // Get the first entry for links
-    const firstEntry = matchRows[0] || {};
+    const renderLinksBlock = (pairs) => {
+      const html = pairs.map((entry) => mxContacts(entry)).filter(Boolean).join('');
+      return html ? `<div class="mxm-popup-links">${html}</div>` : '';
+    };
 
-    // Icons 
-    let icon;
-    if (permission === 'no') {
-      icon = '🔒';
-    } else if (permission === 'ask') {
-      icon = '🙋‍♂️';
-    } else if (permission === 'yes') {
-      icon = '🔓';
-    } else {
-      icon = '❓';
-    }
+    const unknownLangAmbiguous = !getTrackLanguageProfile().size && matchRows.some(row => !generalRule(row));
+    const regionAmbiguous = getTrackLanguageProfile().size > 0 && isRegionFallbackOnly(matchRows);
+    const ambiguous = unknownLangAmbiguous || regionAmbiguous;
+    const hasNotes = groupEntries.some((g) => g.notes.length > 0);
+    const groupsHtml = groupEntries.map((group) => {
+      const showPerms = ambiguous || groupEntries.length > 1 || group.perms.some((p) => p !== rawPerm);
+      const langLine = group.language
+        ? `<div class="mxm-popup-line"><span class="mxm-popup-label">Language</span><strong class="mxm-popup-value">${mxEscape(group.language)}</strong></div>`
+        : '';
+      const permLine = showPerms && group.perms.length > 0
+        ? `<div class="mxm-popup-line"><span class="mxm-popup-label">Overwrite</span><div class="mxm-popup-pills">${group.perms.map((p) => mxStatus(p)).join('')}</div></div>`
+        : '';
+      const notesHtml = group.notes.map((note) => `<p class="mxm-popup-note"><span class="mxm-note-label">Note</span>${mxEscape(note)}</p>`).join('');
+      const linksHtml = showLinksPerGroup ? renderLinksBlock(group.linkPairs) : '';
+      const inner = `${langLine}${permLine}${notesHtml}${linksHtml}`;
+      return inner ? `<div class="mxm-popup-group">${inner}</div>` : '';
+    }).filter(Boolean).join('');
+
+    const sharedLinksHtml = renderLinksBlock(sharedLinkPairs);
+    const detailsHtml = (groupsHtml || sharedLinksHtml)
+      ? `<div class="mxm-popup-well">${groupsHtml}${sharedLinksHtml}</div>`
+      : '';
+
+    const descAction = unknownLangAmbiguous
+      ? 'has language-specific preferences. The track language is unknown. Check the notes below before continuing.'
+      : regionAmbiguous
+        ? 'has a preference for a related Portuguese variant, and this track\u2019s language tag doesn\u2019t confirm an exact regional match. Check the details below before continuing.'
+        : permVariant === 'ask'
+          ? 'asks to be contacted before you overwrite these lyrics.'
+          : permVariant === 'notify'
+            ? (hasNotes
+              ? 'marked No / Notify: it would be nice to notify them. Check any notes below.'
+              : 'marked No / Notify: it would be nice to notify them before overwriting.')
+            : permVariant === 'yes'
+              ? 'allows overwrites on these lyrics.'
+              : permVariant === 'no'
+                ? 'doesn\u2019t allow overwrites on these lyrics.'
+                : 'has no confirmed overwrite permission on file. Check any notes below.';
 
     popup.innerHTML = `
-      <div style="display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center;">
-        <div class="mxm-popup-emoji" style="font-size: 42px; line-height: 1; margin-bottom: 2px; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.15));">${icon}</div>
-        <div style="font-size: 20px; font-weight: 700; color: var(--mxm-cv-text); letter-spacing: -0.5px;">Overwrite Warning</div>
-        <div style="color: var(--mxm-cv-text-secondary); line-height: 1.5; font-size: 14px; max-width: 90%;">
-          <strong style="color: var(--mxm-cv-text); font-weight: 600;">${contributorName}</strong> ${permission === 'ask' ? 'requests to be asked before overwriting' : 'does not allow overwrites'}.
-        </div>
-        ${matchRows.length > 0 ? `
-          <div class="mxm-popup-info">
-            ${languageSections}
-            ${(firstEntry.musixmatch_link || firstEntry.slack_link) ? `
-              <div class="mxm-contact-row">
-                <div class="mxm-contact-icon"><i class="fas fa-address-book"></i></div>
-                <div class="mxm-contact-content">
-                  <span class="mxm-contact-label">Contact</span>
-                  <div style="display: flex; gap: 12px;">
-                    ${firstEntry.musixmatch_link ? `
-                      <a href="${firstEntry.musixmatch_link}" target="_blank" class="mxm-link" style="display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 500; text-decoration: none; margin: 0;">
-                        <i class="fas fa-user-circle"></i> Profile
-                      </a>
-                    ` : ''}
-                    ${firstEntry.slack_link ? `
-                      <a href="${firstEntry.slack_link}" target="_blank" class="mxm-link" style="display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 500; text-decoration: none; margin: 0;">
-                        <i class="fab fa-slack"></i> Slack
-                      </a>
-                    ` : ''}
-                  </div>
-                </div>
-              </div>
-            ` : ''}
-          </div>
-        ` : ''}
-        <div style="display: flex; gap: 12px; margin-top: 8px; width: 100%;">
-          <button id="mxm-cancel-overwrite" class="mxm-popup-btn mxm-popup-btn-secondary" style="flex: 1;">
-            Cancel
-          </button>
-          <button id="mxm-confirm-overwrite" class="mxm-popup-btn mxm-popup-btn-primary" style="flex: 1;">
-            Proceed Anyway
-          </button>
-        </div>
-        <div style="margin-top: 12px; color: #ff4444; font-size: 12px; line-height: 1.4; text-align: center;">
-          <i class="fas fa-exclamation-triangle" style="margin-right: 4px;"></i>
-          Overwriting lyrics without permission is against Musixmatch guidelines and may result in demotion from your current rank.
-        </div>
+      <div class="mxm-popup-sign is-${permVariant}" aria-hidden="true">${mxIcon(permIcon)}</div>
+      <h2 id="mxm-overwrite-title" class="mxm-popup-title">Overwrite warning</h2>
+      <p id="mxm-overwrite-desc" class="mxm-popup-desc"><b>${mxEscape(safeName)}</b> ${descAction}</p>
+      ${detailsHtml}
+      <div class="mxm-popup-actions">
+        <button type="button" id="mxm-cancel-overwrite" class="mxm-popup-btn mxm-popup-btn-secondary">Go back</button>
+        <button type="button" id="mxm-confirm-overwrite" class="mxm-popup-btn mxm-popup-btn-primary">Proceed Anyway</button>
       </div>
+      <small class="mxm-popup-legal">Overwriting lyrics without permission is against Musixmatch guidelines and may result in demotion from your current rank.</small>
     `;
 
-    // Note: Theme attribute is not set here, must be set by caller or via applyTheme logic
+    const cancelBtn = popup.querySelector('#mxm-cancel-overwrite');
+    const confirmBtn = popup.querySelector('#mxm-confirm-overwrite');
+
+    const onKeydown = (e) => {
+      if (!popup.isConnected) {
+        document.removeEventListener('keydown', onKeydown);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        detachKeydown();
+        cancelBtn?.click();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusable = Array.from(
+          popup.querySelectorAll('button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')
+        ).filter((el) => el.getClientRects().length > 0);
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    const detachKeydown = () => document.removeEventListener('keydown', onKeydown);
+    popup.detachKeydown = detachKeydown;
+    document.addEventListener('keydown', onKeydown);
+
+    requestAnimationFrame(() => {
+      if (popup.isConnected) cancelBtn?.focus({ preventScroll: true });
+    });
+
     return popup;
   };
 
-  // use Capture Phase Event Delegation ... thank you, Mangezi :-)
-  let isObserverActive = false;
+  // --- ASSISTANT CONTRIBUTOR DATA CARD ---
+  const ASSISTANT_STYLE_ID = 'mxm-assistant-card-style';
+  const ASSISTANT_WRAPPER_CLASS = 'mxm-contributor-data-wrapper';
+  const ASSISTANT_CARD_CLASS = 'mxm-contributor-data-card';
+  const ASSISTANT_DEV_NAME = 'Bryce M.';
+  const ASSISTANT_DEV_WRENCH_SVG = '<svg class="mxm-asst-dev-icon" viewBox="2.3 2 19.39 20" role="img" aria-label="Developer"><title>Developer</title><path fill="currentColor" d="m16.06 13.09l5.63 5.59l-3.32 3.28l-5.59-5.59v-.92l2.36-2.36h.92m.91-2.53L16 9.6l-4.79 4.8v1.97L5.58 22L2.3 18.68l5.59-5.59h1.97l.78-.78L6.8 8.46H5.5L2.69 5.62L5.31 3l2.8 2.8v1.31L12 10.95l2.66-2.66l-.96-1.01L15 5.97h-2.66l-.65-.65L15 2l.66.66v2.66L16.97 4l3.28 3.28c1.09 1.1 1.09 2.89 0 3.98l-1.97-2.01l-1.31 1.31Z"></path></svg>';
 
-  const interceptSaveButton = () => {
-    const startTime = Date.now();
-    if (isObserverActive) {
-      debugLog('Button observer already active, skipping...');
-      return;
+  const ASSISTANT_CSS = `
+    @keyframes mxm-asst-enter {
+      from {
+        opacity: 0;
+        transform: translateY(4px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    @keyframes mxm-asst-ambient {
+      0%, 100% {
+        opacity: 0.6;
+        transform: translate3d(-4%, 0, 0);
+      }
+      50% {
+        opacity: 0.95;
+        transform: translate3d(4%, 0, 0);
+      }
     }
 
-    console.log('[MXM Interceptor] Starting global save button interceptor (Capture Phase)...');
-    debugLog('Starting global save button interceptor (Capture Phase)...');
-    debugState.lastAction = 'interceptSaveButton';
-    debugState.actionCount++;
-
-    // List of Send button texts in various languages (using Set for O(1) lookup) - ** note to self: review later 
-    const sendButtonTexts = new Set([
-      'إرسال',      // Arabic
-      'পাঠাও',      // Assamese
-      'পাঠান',      // Bengali
-      'Ipadala',    // Bikol
-      'Enviar',     // Brazilian Portuguese
-      'Изпрати',    // Bulgarian
-      'Ipadala',    // Cebuano
-      '发送',       // Chinese
-      'Pošalji',    // Croatian
-      'Odeslat',    // Czech
-      'Send',       // Danish/English
-      'Versturen',  // Dutch
-      'Lähetä',     // Finnish
-      'Envoyer',    // French
-      'Senden',     // German
-      'Στείλε',     // Greek
-      'Voye',       // Haitian Creole
-      'भेजें',      // Haryanvi/Hindi
-      'Aika',       // Hausa
-      'שלח',        // Hebrew
-      'Küldés',     // Hungarian
-      'Ziga',       // Igbo
-      'Kirim',      // Indonesian/Javanese/Sundanese
-      'Invia',      // Italian
-      '送信',       // Japanese
-      '보내기',     // Korean
-      'Tinda',      // Lingála
-      'Hantar',     // Malay
-      'അയയ്ക്കുക',  // Malayalam
-      'पाठवा',      // Marathi
-      'पठाउनुहोस्', // Nepali
-      'Sende',      // Norwegian
-      'ପଠାନ୍ତୁ',    // Odia
-      'ارسال',      // Persian
-      'ਭੇਜੋ',       // Punjabi
-      'Wyślij',     // Polish
-      'Enviar',     // Portuguese/Spanish
-      'Trimite',    // Romanian
-      'Отправить',  // Russian
-      'प्रेषय',     // Sanskrit
-      'Tumira',     // Shona
-      'Odoslať',    // Slovak
-      'Skicka',     // Swedish
-      'Ipadala',    // Tagalog
-      'அனுப்பு',    // Tamil
-      'పంపండి',     // Telugu
-      'ส่ง',        // Thai
-      'Rhumela',    // Tsonga/Venda
-      'Gönder',     // Turkish
-      'Надіслати',  // Ukrainian
-      'بھیجیں',     // Urdu
-      'Gửi',        // Vietnamese
-      'Ránṣẹ́',     // Yoruba
-      'Thumela'     // Xhosa/Zulu
-    ]);
-
-    // add a single listener to the document in the capture phase
-    // This runs before Musixmatchs own event listeners
-    // The 'true' parameter enables capture phase !!!!
-    document.addEventListener('click', (e) => {
-      const clickStartTime = Date.now();
-      const isUserClick = e.isTrusted; // true for user clicks, false for programmatic
-
-      // Critical: Only reset flag for user-initiated clicks
-      // Programmatic clicks (after "Proceed Anyway") should use the existing flag value (i think this is correct, review)
-      if (isUserClick) {
-        hasAcknowledgedWarning = false;
-      }
-
-      // 1. Check if the clicked element (or its parent) looks like a button
-      const targetBtn = e.target.closest('div[role="button"], button, [tabindex="0"]');
-      if (!targetBtn) return;
-
-      // 2. Check if the button text is "Send" (in any language)
-      const btnText = (targetBtn.textContent || '').trim();
-      if (!sendButtonTexts.has(btnText)) return;
-
-      console.log('[MXM Interceptor] Intercepted click on "Send" button:', {
-        text: btnText,
-        isUserClick,
-        hasAcknowledgedWarning
-      });
-      debugLog('Intercepted click on "Send" button:', { text: btnText, isUserClick });
-      debugState.lastAction = 'sendButtonClick';
-      debugState.actionCount++;
-
-      // 3. Get contributor data (already fetched by main script)
-      const currentContributor = currentPageContributors[0];
-      if (!currentContributor) {
-        console.log('[MXM Interceptor] No contributor data loaded, allowing save');
-        debugLog('No contributor data loaded, allowing save');
-        return;
-      }
-
-      // 4. Check permissions
-      const keyExact = currentContributor.name.toLowerCase();
-      const keyInit = normalizeName(currentContributor.name);
-      const matchRows = permissionData[keyExact] || permissionData[keyInit] || [];
-      const permission = matchRows[0]?.permission;
-
-      debugLog('Contributor permission check:', {
-        originalName: currentContributor.name,
-        keyExact,
-        keyInit,
-        permission,
-        matchType: keyExact in permissionData ? 'exact' : keyInit in permissionData ? 'initials' : 'none',
-        matchRowsFound: matchRows.length
-      });
-
-      // Skip if user is the contributor
-      const myName = (localStorage.getItem('mxmMyName') || '').trim().toLowerCase();
-      if (myName && currentContributor.name.trim().toLowerCase() === myName) {
-        console.log('[MXM Interceptor] User is the contributor, allowing save');
-        debugLog('User is the contributor, allowing save');
-        return;
-      }
-
-      // 5. If warning needed, STOP the click
-      if ((permission === 'ask' || permission === 'no') && !hasAcknowledgedWarning) {
-        console.log('[MXM Interceptor] Blocking save to show warning popup for:', currentContributor.name);
-        debugLog('Blocking save to show warning popup');
-
-        // STOP everything immediately -  prevents Musixmatch from processing the click
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-
-        // Show the popup
-        const popup = createOverwritePopup(currentContributor.name, permission);
-        popup.setAttribute('data-mxm-theme', isDark ? 'dark' : 'light'); // Apply theme!
-        document.body.appendChild(popup);
-
-        // Add backdrop
-        const backdrop = document.createElement('div');
-        backdrop.style = `
-          position: fixed;
-          top: 0;
-          left: 0;
-          right: 0;
-          bottom: 0;
-          background: rgba(0,0,0,0.5);
-          z-index: 999999;
-        `;
-        document.body.appendChild(backdrop);
-
-        // disable the save button  visually
-        targetBtn.style.pointerEvents = 'none';
-        targetBtn.style.opacity = '0.5';
-
-        // Setup popup handlers
-        const cleanup = () => {
-          if (popup.parentNode) document.body.removeChild(popup);
-          if (backdrop.parentNode) document.body.removeChild(backdrop);
-          targetBtn.style.pointerEvents = 'auto';
-          targetBtn.style.opacity = '1';
-        };
-
-        const cancelBtn = popup.querySelector('#mxm-cancel-overwrite');
-        const confirmBtn = popup.querySelector('#mxm-confirm-overwrite');
-
-        cancelBtn.onclick = () => {
-          console.log('[MXM Interceptor] Overwrite cancelled');
-          debugLog('Overwrite cancelled');
-          debugState.lastAction = 'overwriteCancelled';
-          debugState.actionCount++;
-          cleanup();
-          hasAcknowledgedWarning = false;
-          debugPerformance('Overwrite cancellation', clickStartTime);
-        };
-
-        confirmBtn.onclick = () => {
-          console.log('[MXM Interceptor] Overwrite confirmed, proceeding with save');
-          debugLog('Overwrite confirmed');
-          debugState.lastAction = 'overwriteConfirmed';
-          debugState.actionCount++;
-          cleanup();
-          hasAcknowledgedWarning = true;
-
-          // Re-trigger the click safely
-          //  !!! set the flag so this handler won't block it again
-          setTimeout(() => {
-            targetBtn.click();
-            // Reset flag after a delay next user click will show popup again
-            setTimeout(() => {
-              hasAcknowledgedWarning = false;
-            }, 500);
-          }, 100);
-          debugPerformance('Immediate overwrite confirmation + submission', clickStartTime);
-        };
-      } else {
-        // If we get here, either permission is allowed OR user already confirmed
-        console.log('[MXM Interceptor] Save allowed (permission ok or warning acknowledged)');
-        debugLog('Save allowed (permission ok or warning acknowledged)');
-        hasAcknowledgedWarning = false; // Reset for next time
-        debugPerformance('Save without restrictions', clickStartTime);
-      }
-    }, true); // <--- 'true' enables Capture Phase (Crucial!)
-
-    isObserverActive = true;
-    console.log('[MXM Interceptor] Capture phase listener active - no CSS selectors needed!');
-    debugLog('Capture phase listener active');
-    debugPerformance('Save button interceptor setup', startTime);
-  };
-
-  // wait for page to be ready before starting observer
-  const waitForPageReady = () => {
-    return new Promise((resolve) => {
-      console.log('[MXM Interceptor] waitForPageReady: Starting page readiness check');
-      console.log('[MXM Interceptor] waitForPageReady: Current pathname:', location.pathname);
-      debugLog('waitForPageReady: Starting page readiness check');
-      debugLog('waitForPageReady: Current pathname:', location.pathname);
-
-      // check if we're on a tool page
-      if (!location.pathname.startsWith('/tool')) {
-        console.log('[MXM Interceptor] Not on a tool page, skipping button observer');
-        debugLog('Not on a tool page, skipping button observer');
-        resolve();
-        return;
-      }
-
-      console.log('[MXM Interceptor] On tool page, checking for page readiness...');
-      debugLog('On tool page, checking for page readiness...');
-      let attempts = 0;
-      const maxAttempts = 60; // 30 seconds max wait
-
-      // check for loading indicators
-      const checkLoading = () => {
-        attempts++;
-        const loadingIndicators = document.querySelectorAll('.css-175oi2r[style*="opacity: 0"]');
-        if (attempts % 10 === 0 || attempts === 1) {
-          console.log(`[MXM Interceptor] Page readiness check attempt ${attempts}/${maxAttempts}: Found ${loadingIndicators.length} loading indicators`);
-        }
-        debugLog(`Page readiness check attempt ${attempts}/${maxAttempts}: Found ${loadingIndicators.length} loading indicators`);
-
-        if (loadingIndicators.length === 0 || attempts >= maxAttempts) {
-          if (attempts >= maxAttempts) {
-            console.log('[MXM Interceptor] Page readiness check timed out, proceeding anyway');
-            debugLog('Page readiness check timed out, proceeding anyway');
-          } else {
-            console.log('[MXM Interceptor] Page appears to be loaded');
-            debugLog('Page appears to be loaded');
-          }
-          resolve();
-          return;
-        }
-        debugLog('Page still loading, waiting...');
-        setTimeout(checkLoading, 500);
-      };
-
-      // start checking
-      checkLoading();
-    });
-  };
-
-  // start intercepting save button after page is ready
-  console.log('[MXM Interceptor] Setting up save button interceptor initialization...');
-  debugLog('Setting up save button interceptor initialization...');
-
-  // Always start the interceptor, but also wait for page ready for optimal timing
-  // This ensures it works even if waitForPageReady fails
-  const startInterceptor = () => {
-    try {
-      console.log('[MXM Interceptor] Starting interceptor...');
-      interceptSaveButton();
-    } catch (error) {
-      console.error('[MXM Interceptor] Error starting interceptor:', error);
-      // Retry after a delay
-      setTimeout(() => {
-        console.log('[MXM Interceptor] Retrying interceptor start...');
-        try {
-          interceptSaveButton();
-        } catch (retryError) {
-          console.error('[MXM Interceptor] Retry failed:', retryError);
-        }
-      }, 2000);
+    .${ASSISTANT_WRAPPER_CLASS} {
+      --mxm-asst-bg: var(--mxm-backgroundPrimaryElevated, var(--mxm-cv-bg));
+      --mxm-asst-well: #f7f7f9;
+      --mxm-asst-hover: #f1f1f4;
+      --mxm-asst-edge: var(--mxm-backgroundSecondary, var(--mxm-cv-border));
+      --mxm-asst-divider: #eaeaed;
+      --mxm-asst-fg: var(--mxm-contentPrimary, var(--mxm-cv-text));
+      --mxm-asst-dim: var(--mxm-contentSecondary, var(--mxm-cv-text-secondary));
+      --mxm-asst-accent: var(--mxm-paletteBrand100, #FC532E);
+      --mxm-asst-dev-edge: rgba(252, 83, 46, 0.34);
+      --mxm-asst-dev-tint-top: rgba(252, 83, 46, 0.11);
+      --mxm-asst-dev-tint-mid: rgba(252, 83, 46, 0.03);
+      --mxm-asst-dev-sheen: rgba(252, 83, 46, 0.14);
+      --mxm-asst-dev-hairline: rgba(252, 83, 46, 0.45);
+      --mxm-asst-dev-divider: rgba(252, 83, 46, 0.18);
+      --mxm-asst-dev-icon-bg: rgba(252, 83, 46, 0.11);
+      --mxm-asst-dev-icon-ring: rgba(252, 83, 46, 0.24);
+      --mxm-asst-dev-icon-fg: #c43719;
+      --mxm-asst-dev-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 0 0 1px rgba(252, 83, 46, 0.05);
+      --mxm-asst-dev-shadow: 0 8px 20px -10px rgba(252, 83, 46, 0.22), 0 2px 5px rgba(23, 23, 27, 0.04);
+      --mxm-asst-shadow: 0 6px 15px -8px rgba(23, 23, 27, 0.16), 0 2px 4px rgba(23, 23, 27, 0.03);
+      --mxm-cv-bg: #ffffff;
+      --mxm-cv-hover: #f1f1f4;
+      --mxm-cv-text: #222326;
+      --mxm-cv-text-secondary: #66686f;
+      --mxm-cv-border: #dedfe3;
+      --mxm-cv-accent: var(--mxm-paletteBrand100, #FC532E);
+      position: relative;
+      display: block;
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      align-self: center;
+      flex: 0 0 auto;
+      margin: 0 0 21px;
+      padding: 0;
+      color: var(--mxm-asst-fg);
+      font-family: -apple-system, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.4;
+      text-align: left;
+      -webkit-font-smoothing: antialiased;
+      user-select: text;
     }
-  };
 
-  // Start immediately (for pages that are already loaded)
-  if (document.readyState === 'complete' || document.readyState === 'interactive') {
-    console.log('[MXM Interceptor] Document already ready, starting interceptor immediately...');
-    startInterceptor();
-  }
-
-  // Also wait for page ready for optimal timing
-  waitForPageReady().then(() => {
-    console.log('[MXM Interceptor] Page ready, ensuring interceptor is active...');
-    debugLog('Page ready, calling interceptSaveButton...');
-    startInterceptor();
-  }).catch((error) => {
-    console.error('[MXM Interceptor] Error in waitForPageReady:', error);
-    debugLog('Error in waitForPageReady:', error);
-    // Try anyway after a short delay
-    setTimeout(() => {
-      console.log('[MXM Interceptor] Attempting to start interceptor despite error...');
-      debugLog('Attempting to start interceptor despite error...');
-      startInterceptor();
-    }, 1000);
-  });
-
-  // Function to create and inject the Contributor Data card into the assistant menu
-  const createContributorDataCard = () => {
-    let retryCount = 0;
-    const maxRetries = 30; // Try for up to 30 seconds
-
-    // Helper to find the assistant menu in both Old and Beta UIs
-    const getAssistantMenu = () => {
-      // 1. Try Old UI selector
-      const oldMenu = document.querySelector('[class*="r-e6wx2c"][class*="r-24i33s"]');
-      if (oldMenu) return oldMenu;
-
-      // 2. Try New Beta UI logic
-      // Find the "Assistant" label and traverse up to find the container that holds the content
-      const assistantLabels = Array.from(document.querySelectorAll('div[dir="auto"]'))
-        .filter(el => el.textContent.trim() === 'Assistant');
-
-      for (const label of assistantLabels) {
-        // [New] Ignore if the label is inside a button (e.g. the toggle button in Sync menu)
-        // Check for button role or button tag up the tree a few levels
-        let parent = label.parentElement;
-        let isButton = false;
-        for (let i = 0; i < 4; i++) {
-          if (!parent) break;
-          if (parent.tagName === 'BUTTON' || parent.getAttribute('role') === 'button') {
-            isButton = true;
-            break;
-          }
-          parent = parent.parentElement;
-        }
-        if (isButton) continue;
-
-
-        let current = label;
-        // Traverse up max 10 levels to find the common container
-        for (let i = 0; i < 10; i++) {
-          if (!current || !current.parentElement) break;
-          current = current.parentElement;
-          // The container in the new UI typically contains the scrollable content area (r-150rngu)
-          if (current.querySelector('[class*="r-150rngu"]')) {
-            return current;
-          }
-        }
-      }
-      return null;
-    };
-
-    // Wait for the assistant menu to be available
-    const checkForAssistantMenu = () => {
-      if (retryCount >= maxRetries) {
-        debugLog('Gave up trying to find assistant menu after ' + maxRetries + ' attempts');
-        return;
-      }
-
-      retryCount++;
-
-      // Only try on tool pages where the assistant menu exists
-      if (!location.pathname.startsWith('/tool')) {
-        debugLog('Not on a tool page, skipping contributor data card');
-        return;
-      }
-
-      const assistantMenu = getAssistantMenu();
-
-      if (!assistantMenu) {
-        if (retryCount % 5 === 0) {
-          debugLog('Still looking for assistant menu (attempt ' + retryCount + '/' + maxRetries + ')');
-        }
-        setTimeout(checkForAssistantMenu, 1000);
-        return;
-      }
-
-      debugLog('Found assistant menu on attempt ' + retryCount);
-
-      // Check if we've already added the card
-      if (assistantMenu.querySelector('.mxm-contributor-data-card') ||
-        document.querySelector('.mxm-contributor-data-card')) {
-        debugLog('Contributor Data card already exists, skipping');
-        return;
-      }
-
-      // Get the current contributor data
-      const currentContributor = currentPageContributors[0];
-
-      // Get permission data for the current contributor
-      let matchRows = [];
-      let firstPerm = null;
-      if (currentContributor) {
-        const keyExact = currentContributor.name.toLowerCase();
-        const keyInit = normalizeName(currentContributor.name);
-        matchRows = permissionData[keyExact] || permissionData[keyInit] || [];
-        firstPerm = matchRows[0]?.permission;
-      }
-
-      // Group entries by language (like the popup does)
-      const languageGroups = {};
-      if (matchRows.length > 0) {
-        matchRows.forEach(row => {
-          if (row.language) {
-            if (!languageGroups[row.language]) {
-              languageGroups[row.language] = [];
-            }
-            languageGroups[row.language].push(row);
-          }
-        });
-      }
-
-      // Custom styling for Bryce M.
-      const isBryce = currentContributor && (currentContributor.name === 'Bryce M.' || currentContributor.name.trim() === 'Bryce M.');
-
-      // CSS for custom animation
-      if (isBryce && !document.getElementById('mxm-bryce-style')) {
-        const style = document.createElement('style');
-        style.id = 'mxm-bryce-style';
-        style.textContent = `
-          @keyframes mxm-snow-1 {
-            0% { background-position: 0px 0px, 0px 0px; }
-            100% { background-position: 100px 600px, 150px 650px; }
-          }
-          @keyframes mxm-snow-2 {
-            0% { background-position: 0px 0px, 0px 0px; }
-            100% { background-position: -100px 600px, -50px 600px; }
-          }
-          @keyframes mxm-snow-3 {
-            0% { background-position: 0px 0px; }
-            100% { background-position: 40px 600px; }
-          }
-          .mxm-bryce-card {
-             box-shadow: 0 0 15px rgba(255, 255, 255, 0.15); /* Fuzzy border glow */
-             border-radius: 16px; /*  rounded corners match */
-          }
-        `;
-        document.head.appendChild(style);
-      }
-
-      // polished card that matches Musixmatch assistant card styling
-      // The r-* classes provide: background, border, border-radius, padding, box-shadow
-      const cardHTML = `
-        <div class="r-1ifxtd0 mxm-contributor-data-card">
-          <div class="r-1otgn73 r-13awgt0" style="cursor: inherit;">
-            <div class="r-za8utv r-1867qdf r-3pj75a r-95jzfe r-1j8onyl r-1kribmz r-d045u9 ${isBryce ? 'mxm-bryce-card' : ''}" style="
-              padding-bottom: 16px;
-              border: ${isBryce ? '1px solid rgba(255, 255, 255, 0.2)' : '1px solid var(--mxm-backgroundSecondary)'};
-              ${isBryce ? 'background: #1b1b1b;' : ''}
-              position: relative;
-              overflow: hidden;
-            ">
-              ${isBryce ? `
-                <!-- Layer 1: Small, slow, drift right -->
-                <div style="
-                  position: absolute;
-                  top: -100%; left: -50%; width: 200%; height: 300%;
-                  background-image: 
-                    radial-gradient(2px 2px at 20px 30px, rgba(255,255,255,0.7), rgba(0,0,0,0)),
-                    radial-gradient(2px 2px at 150px 240px, rgba(255,255,255,0.7), rgba(0,0,0,0));
-                  background-size: 300px 300px;
-                  animation: mxm-snow-1 20s linear infinite;
-                  opacity: 0.5;
-                  filter: blur(1px);
-                  pointer-events: none;
-                  z-index: 0;
-                  transform: rotate(10deg);
-                "></div>
-                <!-- Layer 2: Medium, medium speed, drift left -->
-                <div style="
-                  position: absolute;
-                  top: -100%; left: -50%; width: 200%; height: 300%;
-                  background-image: 
-                     radial-gradient(3px 3px at 50px 80px, rgba(255,255,255,0.8), rgba(0,0,0,0)),
-                     radial-gradient(3px 3px at 220px 180px, rgba(255,255,255,0.8), rgba(0,0,0,0));
-                  background-size: 300px 300px;
-                  animation: mxm-snow-2 15s linear infinite;
-                  opacity: 0.6;
-                  filter: blur(1.5px);
-                  pointer-events: none;
-                  z-index: 0;
-                  transform: rotate(-5deg);
-                "></div>
-                 <!-- Layer 3: Large, fast, slight drift -->
-                <div style="
-                  position: absolute;
-                  top: -100%; left: -50%; width: 200%; height: 300%;
-                  background-image: 
-                     radial-gradient(4px 4px at 100px 100px, rgba(255,255,255,0.6), rgba(0,0,0,0));
-                  background-size: 300px 300px;
-                  animation: mxm-snow-3 10s linear infinite;
-                  opacity: 0.4;
-                  filter: blur(2px);
-                  pointer-events: none;
-                  z-index: 0;
-                "></div>
-              ` : ''}
-
-              <!-- Header - Only this uses Musixmatch font -->
-              <div class="r-18u37iz r-1ifxtd0" style="position: relative; z-index: 1;">
-                <div class="r-13awgt0 r-18u37iz r-1wtj0ep">
-                  <div dir="auto" class="css-146c3p1 r-fdjqy7 r-1grxjyw r-adyw6z r-135wba7" style="color: var(--mxm-contentPrimary); font-weight: 600; font-size: 20px; font-family: gordita-bold, sans-serif; display: flex; align-items: center; gap: 8px;"><i class="fas fa-users" style="color: #FC542E; font-size: 20px;"></i><span>Latest Contributor</span></div>
-                </div>
-              </div>
-              
-              <!-- Content Area -->
-              <div class="r-13awgt0 r-1ifxtd0" style="position: relative; z-index: 1;">
-                ${currentContributor ? `
-                  <!-- Contributor Info -->
-                  <div style="padding-top: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--mxm-backgroundTertiary);">
-                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-                      ${(() => {
-            const roleKey = currentContributor.role.toLowerCase();
-            const iconSrc = roleIcons[roleKey] || emojiFallback[roleKey] || roleIcons.fallback;
-            const iconHTML = iconSrc.startsWith('http') ? `<img style="width: 18px; height: 18px; border-radius: 4px;" src="${iconSrc}" draggable="false" oncontextmenu="return false">` : `<span style="font-size: 18px;">${iconSrc}</span>`;
-            return iconHTML;
-          })()}
-                      <div style="
-                        color: ${isBryce ? '#ffffff' : 'var(--mxm-contentPrimary)'};
-                        font-weight: 700;
-                        font-size: 15px;
-                        font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
-                      ">
-                        ${currentContributor.name}
-                        ${isBryce ? `
-                          <!-- dev Icon -->
-                          <div title="Developer" style="display: inline-flex; align-items: center;">
-                            <svg viewBox="2.3 2 19.39 20" style="width: 16px; height: 16px; margin-left: 3px; vertical-align: middle; filter: drop-shadow(0 0 2.5px rgba(255, 255, 255, 1)); color: #ffffff;">
-                              <path fill="currentColor" d="m16.06 13.09l5.63 5.59l-3.32 3.28l-5.59-5.59v-.92l2.36-2.36h.92m.91-2.53L16 9.6l-4.79 4.8v1.97L5.58 22L2.3 18.68l5.59-5.59h1.97l.78-.78L6.8 8.46H5.5L2.69 5.62L5.31 3l2.8 2.8v1.31L12 10.95l2.66-2.66l-.96-1.01L15 5.97h-2.66l-.65-.65L15 2l.66.66v2.66L16.97 4l3.28 3.28c1.09 1.1 1.09 2.89 0 3.98l-1.97-2.01l-1.31 1.31Z"></path>
-                            </svg>
-                          </div>
-                        ` : ''}
-                      </div>
-                    </div>
-                    <div style="
-                      color: var(--mxm-contentTertiary);
-                      font-size: 13px;
-                      margin-left: 26px;
-                      font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
-                    ">${currentContributor.role}</div>
-                  </div>
-
-                  <!-- Languages - Show all languages with permissions like the popup -->
-                  ${Object.keys(languageGroups).length > 0 ? `
-                    ${Object.entries(languageGroups).map(([language, entries], index, array) => {
-            const firstEntry = entries[0];
-            const langPermission = firstEntry.permission;
-            const notes = entries.map(entry => entry.note).filter(Boolean);
-            const uniqueNotes = [...new Set(notes)];
-
-            return `
-                        <div style="
-                          padding-top: ${index === 0 ? '16px' : '16px'};
-                          padding-bottom: ${index === array.length - 1 ? '0' : '16px'};
-                          border-bottom: ${index === array.length - 1 ? 'none' : '1px solid var(--mxm-backgroundTertiary)'};
-                        ">
-                          <!-- Language Name -->
-                          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-                            <div style="color: var(--mxm-contentSecondary); font-size: 13px;">Language:</div>
-                            <div style="
-                              color: var(--mxm-contentPrimary);
-                              font-size: 13px;
-                              font-weight: 500;
-                            ">${language}</div>
-                          </div>
-                          
-                          <!-- Permission for this language -->
-                          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-                            <div style="color: var(--mxm-contentSecondary); font-size: 13px;">Permission:</div>
-                            ${langPermission ? `
-                              <div style="display: flex; align-items: center; gap: 6px;">
-                                <span style="font-size: 14px;">${lockDisplay[langPermission] ? lockDisplay[langPermission][0] : '🔒'}</span>
-                                <span style="
-                                  color: ${langPermission === 'no' ? '#ff4444' : langPermission === 'ask' ? '#ffbb00' : '#2ecc71'};
-                                  font-weight: 500;
-                                  font-size: 13px;
-                                ">${lockDisplay[langPermission] ? lockDisplay[langPermission][1] : 'Unknown'}</span>
-                              </div>
-                            ` : `
-                              <span style="color: var(--mxm-contentTertiary); font-size: 13px;">🔒 No data</span>
-                            `}
-                          </div>
-                          
-                          <!-- Note for this language -->
-                          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0; font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-                            <div style="color: var(--mxm-contentSecondary); font-size: 13px;">Note:</div>
-                            ${uniqueNotes.length > 0 ? `
-                              <div style="text-align: right; max-width: 60%;">
-                                ${uniqueNotes.map(note => `
-                                  <div style="
-                                    color: var(--mxm-contentPrimary);
-                                    font-size: 13px;
-                                    line-height: 1.5;
-                                    word-wrap: break-word;
-                                    margin-bottom: ${uniqueNotes.indexOf(note) < uniqueNotes.length - 1 ? '8px' : '0'};
-                                  ">${note}</div>
-                                `).join('')}
-                              </div>
-                            ` : `
-                              <div style="color: var(--mxm-contentTertiary); font-size: 13px;">—</div>
-                            `}
-                          </div>
-                        </div>
-                      `;
-          }).join('')}
-                  ` : `
-                    <!-- No overwrite info message -->
-                    <div style="
-                      padding-top: 16px;
-                      padding-bottom: 16px;
-                      text-align: center;
-                      font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
-                    ">
-                      <div style="
-                        color: var(--mxm-contentTertiary);
-                        font-size: 13px;
-                        font-style: italic;
-                      ">No overwrite info; proceed with caution</div>
-                    </div>
-                  `}
-
-                  <!-- Action Buttons -->
-                  ${(matchRows[0]?.musixmatch_link || matchRows[0]?.slack_link) ? `
-                    <div style="display: flex; gap: 8px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--mxm-backgroundTertiary);">
-                      ${matchRows[0]?.musixmatch_link ? `
-                        <a href="${matchRows[0].musixmatch_link}" target="_blank" style="
-                          display: flex;
-                          align-items: center;
-                          gap: 6px;
-                          padding: 6px 10px;
-                          text-decoration: none;
-                          color: var(--mxm-contentPrimary);
-                          font-size: 13px;
-                          font-weight: 500;
-                          font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
-                          border-radius: 6px;
-                          transition: background 0.2s ease;
-                        " onmouseover="this.style.background='var(--mxm-backgroundHover)'" onmouseout="this.style.background='transparent'">
-                          <i class="fas fa-user-circle" style="color: #FC542E; font-size: 14px;"></i>
-                          Profile
-                        </a>
-                      ` : ''}
-                      ${matchRows[0]?.slack_link ? `
-                        <a href="${matchRows[0].slack_link}" target="_blank" style="
-                          display: flex;
-                          align-items: center;
-                          gap: 6px;
-                          padding: 6px 10px;
-                          text-decoration: none;
-                          color: var(--mxm-contentPrimary);
-                          font-size: 13px;
-                          font-weight: 500;
-                          font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
-                          border-radius: 6px;
-                          transition: background 0.2s ease;
-                        " onmouseover="this.style.background='var(--mxm-backgroundHover)'" onmouseout="this.style.background='transparent'">
-                          <i class="fab fa-slack" style="color: #FC542E; font-size: 14px;"></i>
-                          Slack
-                        </a>
-                      ` : ''}
-                    </div>
-                  ` : ''}
-                ` : `
-                  <!-- Error message when no contributors found -->
-                  <div class="r-13awgt0 r-1ifxtd0" style="padding-top: 16px;">
-                    <div dir="auto" class="css-146c3p1 r-fdjqy7 r-1inkyih r-135wba7" style="
-                      color: var(--mxm-contentPrimary);
-                      font-size: 13px;
-                      font-family: -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
-                    ">⚠️ Couldn't find any contributors. <strong>Click the contributor viewer button for more detailed information.</strong>
-                    </div>
-                  </div>
-                `}
-              </div>
-            </div>
-          </div>
-        </div>
-      `;
-
-      // Find the assistant menu content area using r-* classes (css-* classes are dynamic)
-      const assistantContent = assistantMenu.querySelector('[class*="r-150rngu"][class*="r-eqz5dr"]');
-      if (!assistantContent) {
-        debugLog('ERROR: Could not find assistant content area');
-        setTimeout(checkForAssistantMenu, 1000);
-        return;
-      }
-
-      // Find the assistant header using r-* classes
-      // In new UI, this might be slightly different, so we try the old selector first
-      const assistantHeader = assistantContent.querySelector('[class*="r-16y2uox"][class*="r-1q142lx"]');
-
-      // Create a wrapper div for the card
-      const cardWrapper = document.createElement('div');
-      cardWrapper.innerHTML = cardHTML;
-      cardWrapper.className = 'mxm-contributor-data-wrapper';
-      cardWrapper.style.display = 'none'; // Start hidden to prevent flashing
-
-      // Insert the card
-      if (assistantHeader && assistantHeader.parentNode) {
-        // Old UI / matched header: Insert after header
-        try {
-          assistantHeader.parentNode.insertBefore(cardWrapper, assistantHeader.nextSibling);
-          debugLog('Contributor Data card successfully added to assistant menu (after header)');
-        } catch (e) {
-          debugLog('ERROR: Failed to insert card after header:', e);
-          setTimeout(checkForAssistantMenu, 1000);
-        }
-      } else {
-        // Fallback: Prepend to content area (works for New UI if header selector doesn't match)
-        try {
-          assistantContent.insertBefore(cardWrapper, assistantContent.firstChild);
-          debugLog('Contributor Data card successfully added to assistant menu (prepended to content)');
-        } catch (e) {
-          debugLog('ERROR: Failed to prepend card to content:', e);
-          setTimeout(checkForAssistantMenu, 1000);
-        }
-      }
-    };
-
-    // Start checking for the assistant menu
-    checkForAssistantMenu();
-
-    // UI Poller ---
-    // note to self: react native web recycles DOM nodes and swaps classes instead of unmounting.
-    // a poller is  more reliable than a mutationobserver for this
-    if (window.mxmContributorPoller) clearInterval(window.mxmContributorPoller);
-
-    window.mxmContributorPoller = setInterval(() => {
-      if (!location.pathname.startsWith('/tool')) return;
-
-      const activeMenu = getAssistantMenu();
-      const existingCard = document.querySelector('.mxm-contributor-data-wrapper');
-
-      // 1. SPA Migration: If card is trapped in a background SPA tab container, destroy it
-      if (activeMenu && existingCard && !activeMenu.contains(existingCard)) {
-        existingCard.remove();
-        return; // Next tick will rebuild it in the active container
-      }
-
-      // 2. Auto-Rebuild: If the active menu is open but has no card, build it
-      if (activeMenu && !existingCard) {
-        const currentContributor = currentPageContributors[0];
-        if (currentContributor) {
-          retryCount = 0; // Reset retries to allow building
-          checkForAssistantMenu();
-        }
-      }
-
-      // 3. Visibility Enforcement: Hide card when the Assistant is minimized to a pill
-      if (existingCard && existingCard.parentElement) {
-        const parent = existingCard.parentElement;
-        let isMinimized = false;
-
-        if (parent.className.includes('r-150rngu')) {
-          // Based on live DOM logs, when Musixmatch minimizes the pill, 
-          // it adds r-pm9dpa / r-18kxxzh and removes r-95jzfe / r-3pj75a.
-          // Note: The container height DOES NOT shrink to 0 due to overflow rules,
-          // so we MUST rely on these specific RNW state classes.
-          if (parent.className.includes('r-pm9dpa') ||
-            parent.className.includes('r-18kxxzh') ||
-            !parent.className.includes('r-95jzfe')) {
-            isMinimized = true;
-          }
-        }
-
-        // If no active menu was found at all, it is definitely closed
-        if (!activeMenu) {
-          isMinimized = true;
-        }
-
-        existingCard.style.display = isMinimized ? 'none' : 'block';
-      }
-    }, 500);
-  };
-
-  // Function to update the contributor data card when data changes
-  const updateContributorDataCard = () => {
-    const wrapper = document.querySelector('.mxm-contributor-data-wrapper');
-    if (wrapper) {
-      wrapper.remove();
-      createContributorDataCard();
-      debugLog('Contributor Data card rebuilt for new data');
+    .${ASSISTANT_WRAPPER_CLASS}:last-child {
+      margin-bottom: 0;
     }
-  };
 
-  // Create the contributor data card when the page loads
-  setTimeout(() => {
-    createContributorDataCard();
-  }, 2000);
+    .${ASSISTANT_WRAPPER_CLASS}[data-mxm-theme="dark"] {
+      --mxm-asst-bg: var(--mxm-backgroundPrimaryElevated, var(--mxm-cv-bg));
+      --mxm-asst-well: #292929;
+      --mxm-asst-hover: #323232;
+      --mxm-asst-edge: var(--mxm-backgroundSecondary, var(--mxm-cv-border));
+      --mxm-asst-divider: #343434;
+      --mxm-asst-fg: var(--mxm-contentPrimary, var(--mxm-cv-text));
+      --mxm-asst-dim: var(--mxm-contentSecondary, var(--mxm-cv-text-secondary));
+      --mxm-asst-accent: var(--mxm-paletteBrand100, #FC532E);
+      --mxm-asst-dev-edge: rgba(252, 83, 46, 0.42);
+      --mxm-asst-dev-tint-top: rgba(252, 83, 46, 0.16);
+      --mxm-asst-dev-tint-mid: rgba(252, 83, 46, 0.045);
+      --mxm-asst-dev-sheen: rgba(252, 83, 46, 0.20);
+      --mxm-asst-dev-hairline: rgba(252, 83, 46, 0.56);
+      --mxm-asst-dev-divider: rgba(252, 83, 46, 0.22);
+      --mxm-asst-dev-icon-bg: rgba(252, 83, 46, 0.16);
+      --mxm-asst-dev-icon-ring: rgba(252, 83, 46, 0.34);
+      --mxm-asst-dev-icon-fg: #ff8e72;
+      --mxm-asst-dev-highlight: inset 0 1px 0 rgba(255, 214, 202, 0.16), 0 0 0 1px rgba(252, 83, 46, 0.07);
+      --mxm-asst-dev-shadow: 0 10px 24px -12px rgba(252, 83, 46, 0.28), 0 6px 15px -8px rgba(0, 0, 0, 0.45);
+      --mxm-asst-shadow: 0 6px 15px -8px rgba(0, 0, 0, 0.35);
+      --mxm-cv-bg: #1f1f1f;
+      --mxm-cv-hover: #323232;
+      --mxm-cv-text: #f6f6f8;
+      --mxm-cv-text-secondary: #a8a8ad;
+      --mxm-cv-border: #343434;
+      --mxm-cv-accent: var(--mxm-paletteBrand100, #FC532E);
+    }
 
-  // Update the card when contributor data changes
-  // Only wrap the function once to avoid reassignment errors
-  if (!fetchContributorData._mxmWrapped) {
-    const originalFetchContributorData = fetchContributorData;
-    fetchContributorData = async (lyricsUrl) => {
-      const result = await originalFetchContributorData(lyricsUrl);
-      if (result) {
-        setTimeout(() => {
-          // Try to update existing card
-          updateContributorDataCard();
-          // If card doesn't exist, try to create it
-          if (!document.querySelector('.mxm-contributor-data-card')) {
-            debugLog('Card not found after data fetch, attempting to create it');
-            createContributorDataCard();
-          }
-        }, 500);
+    @supports (color: color-mix(in srgb, red 50%, blue)) {
+      .${ASSISTANT_WRAPPER_CLASS} {
+        --mxm-asst-dev-edge: color-mix(in srgb, var(--mxm-asst-accent) 34%, var(--mxm-asst-edge));
+        --mxm-asst-dev-tint-top: color-mix(in srgb, var(--mxm-asst-accent) 11%, transparent);
+        --mxm-asst-dev-tint-mid: color-mix(in srgb, var(--mxm-asst-accent) 3%, transparent);
+        --mxm-asst-dev-sheen: color-mix(in srgb, var(--mxm-asst-accent) 14%, transparent);
+        --mxm-asst-dev-hairline: color-mix(in srgb, var(--mxm-asst-accent) 45%, transparent);
+        --mxm-asst-dev-divider: color-mix(in srgb, var(--mxm-asst-accent) 18%, var(--mxm-asst-divider));
+        --mxm-asst-dev-icon-bg: color-mix(in srgb, var(--mxm-asst-accent) 11%, transparent);
+        --mxm-asst-dev-icon-ring: color-mix(in srgb, var(--mxm-asst-accent) 24%, transparent);
+        --mxm-asst-dev-icon-fg: color-mix(in srgb, var(--mxm-asst-accent) 76%, #17171b);
+        --mxm-asst-dev-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 0 0 1px color-mix(in srgb, var(--mxm-asst-accent) 5%, transparent);
+        --mxm-asst-dev-shadow: 0 8px 20px -10px color-mix(in srgb, var(--mxm-asst-accent) 22%, transparent), 0 2px 5px rgba(23, 23, 27, 0.04);
       }
-      return result;
-    };
-    fetchContributorData._mxmWrapped = true;
-  }
 
-  // Ensure the contributors panel is always scrollable, even if the main page disables scrolling
-  panel.style.overflowY = 'auto';
-  panel.style.pointerEvents = 'auto';
-  panel.style.zIndex = '9999999'; // keep above most overlays
+      .${ASSISTANT_WRAPPER_CLASS}[data-mxm-theme="dark"] {
+        --mxm-asst-dev-edge: color-mix(in srgb, var(--mxm-asst-accent) 42%, var(--mxm-asst-edge));
+        --mxm-asst-dev-tint-top: color-mix(in srgb, var(--mxm-asst-accent) 16%, transparent);
+        --mxm-asst-dev-tint-mid: color-mix(in srgb, var(--mxm-asst-accent) 4.5%, transparent);
+        --mxm-asst-dev-sheen: color-mix(in srgb, var(--mxm-asst-accent) 20%, transparent);
+        --mxm-asst-dev-hairline: color-mix(in srgb, var(--mxm-asst-accent) 56%, transparent);
+        --mxm-asst-dev-divider: color-mix(in srgb, var(--mxm-asst-accent) 22%, var(--mxm-asst-divider));
+        --mxm-asst-dev-icon-bg: color-mix(in srgb, var(--mxm-asst-accent) 16%, transparent);
+        --mxm-asst-dev-icon-ring: color-mix(in srgb, var(--mxm-asst-accent) 34%, transparent);
+        --mxm-asst-dev-icon-fg: color-mix(in srgb, var(--mxm-asst-accent) 68%, #ffffff);
+        --mxm-asst-dev-highlight: inset 0 1px 0 color-mix(in srgb, var(--mxm-asst-accent) 18%, rgba(255, 255, 255, 0.14)), 0 0 0 1px color-mix(in srgb, var(--mxm-asst-accent) 7%, transparent);
+        --mxm-asst-dev-shadow: 0 10px 24px -12px color-mix(in srgb, var(--mxm-asst-accent) 28%, transparent), 0 6px 15px -8px rgba(0, 0, 0, 0.45);
+      }
+    }
 
-  // Add a style element to force scrollability
-  const forceScrollStyle = document.createElement('style');
-  forceScrollStyle.textContent = `
-    .mxm-panel {
-      overflow-y: auto !important;
-      pointer-events: auto !important;
-      z-index: 9999999 !important;
-      position: fixed !important;
+    .${ASSISTANT_WRAPPER_CLASS},
+    .${ASSISTANT_WRAPPER_CLASS} *,
+    .${ASSISTANT_WRAPPER_CLASS} *::before,
+    .${ASSISTANT_WRAPPER_CLASS} *::after {
+      box-sizing: border-box;
+    }
+
+    :where(.${ASSISTANT_WRAPPER_CLASS} svg) {
+      display: inline-block;
+      width: 17px;
+      height: 17px;
+      flex: none;
+      vertical-align: middle;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card {
+      position: relative;
+      overflow: hidden;
+      padding: 12px;
+      border: 1px solid var(--mxm-asst-edge);
+      border-radius: 13px;
+      background: var(--mxm-asst-bg);
+      color: var(--mxm-asst-fg);
+      box-shadow: var(--mxm-asst-shadow);
+      transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+    }
+
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-entering {
+      animation: mxm-asst-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev {
+      border-color: var(--mxm-asst-dev-edge);
+      background-color: var(--mxm-asst-bg);
+      background-image:
+        radial-gradient(115% 85% at 12% 0%, var(--mxm-asst-dev-tint-top), transparent 60%),
+        radial-gradient(90% 70% at 100% 100%, var(--mxm-asst-dev-tint-mid), transparent 65%),
+        linear-gradient(160deg, var(--mxm-asst-dev-tint-mid) 0%, transparent 48%, var(--mxm-asst-dev-tint-mid) 100%);
+      box-shadow: var(--mxm-asst-dev-highlight), var(--mxm-asst-dev-shadow);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 10%;
+      right: 10%;
+      height: 1px;
+      pointer-events: none;
+      z-index: 2;
+      background: linear-gradient(90deg, transparent, var(--mxm-asst-dev-hairline) 35%, var(--mxm-asst-dev-hairline) 65%, transparent);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-snow {
+      display: none;
+      position: absolute;
+      inset: -10% -8% auto;
+      height: 110px;
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0.75;
+      background: radial-gradient(62% 85% at 42% 0%, var(--mxm-asst-dev-sheen), transparent 72%);
+      animation: mxm-asst-ambient 12s ease-in-out infinite;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev .mxm-asst-snow {
+      display: block;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev .mxm-asst-well,
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev .mxm-asst-group + .mxm-asst-group,
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev .mxm-asst-contacts.has-divider {
+      border-top-color: var(--mxm-asst-dev-divider);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev .mxm-asst-contacts a,
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev .mxm-asst-contacts button {
+      border-color: var(--mxm-asst-dev-divider);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-inner {
+      position: relative;
+      z-index: 1;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-heading {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0 0 12px;
+      padding: 0;
+      color: var(--mxm-asst-fg);
+      font: 400 20px/24px gordita-bold, -apple-system, system-ui, sans-serif;
+      letter-spacing: normal;
+    }
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-heading img {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-portrait { width: 32px; height: 32px; }
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-portrait > .mxm-role-icon { background: var(--mxm-asst-bg); }
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-portrait + .mxm-asst-identity .mxm-asst-meta { margin-left: 0; }
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-profile-wash {
+      position: absolute;
+      pointer-events: none;
+      z-index: -1;
+      inset: -26px auto auto -28px;
+      width: calc(100% + 40px);
+      height: calc(100% + 44px);
+      object-fit: cover;
+      opacity: .12;
+      filter: blur(12px);
+      mask-image: linear-gradient(90deg, black 43%, transparent 88%),
+                  linear-gradient(black 48%, transparent 100%);
+      mask-composite: intersect;
+    }
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-recent {
+      position: relative;
+      isolation: isolate;
+      padding: 0 0 10px;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-identity {
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-who {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      color: var(--mxm-asst-fg);
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: normal;
+      line-height: 1.35;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-role {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      min-width: 19px;
+      font-size: 14px;
+      line-height: 1;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-role img,
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-role svg {
+      display: block;
+      width: 19px;
+      height: 19px;
+      object-fit: contain;
+      flex: none;
+      user-select: none;
+      -webkit-user-drag: none;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-dev-icon {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      stroke: none;
+      fill: currentColor;
+      color: inherit;
+      transition: color 160ms ease;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-dev {
+      display: inline-flex;
+      align-items: center;
+      flex: none;
+      gap: 4px;
+      font: 600 11px/20px system-ui, sans-serif;
+      padding: 0 6px;
+      border-radius: 6px;
+      background: var(--mxm-asst-dev-icon-bg);
+      box-shadow: inset 0 0 0 1px var(--mxm-asst-dev-icon-ring);
+      color: var(--mxm-asst-dev-icon-fg);
+    }
+
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-meta {
+      margin: 3px 0 0 26px;
+      color: var(--mxm-asst-dim);
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 1.35;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-meta.no-badge {
+      margin-left: 0;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-date {
+      flex: none;
+      color: var(--mxm-asst-fg);
+      font-size: 12px;
+      font-weight: 510;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.25;
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-date span {
+      display: block;
+      margin-top: 3px;
+      color: var(--mxm-asst-dim);
+      font-size: 11.5px;
+      font-weight: 400;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-well {
+      padding-top: 9px;
+      border-top: 1px solid var(--mxm-asst-divider);
+      font-size: 12px;
+      line-height: 1.5;
+      transition: border-color 160ms ease, background-color 160ms ease;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-group + .mxm-asst-group {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--mxm-asst-divider);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 5px;
+      min-width: 0;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-line:last-child {
+      margin-bottom: 0;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-label {
+      color: var(--mxm-asst-dim);
+      flex: none;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-value {
+      color: var(--mxm-asst-fg);
+      font-weight: 600;
+      text-align: right;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-status-none {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 8px;
+      border: 1px solid var(--mxm-asst-edge);
+      border-radius: 7px;
+      background: var(--mxm-asst-bg);
+      color: var(--mxm-asst-dim);
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 15px;
+      white-space: nowrap;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-status-none svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-notes {
+      margin: 7px 0 0;
+      color: var(--mxm-asst-fg);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-note {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-note + .mxm-asst-note {
+      margin-top: 6px;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-empty-detail {
+      margin: 0;
+      color: var(--mxm-asst-dim);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-empty-state {
+      margin: 0;
+      color: var(--mxm-asst-dim);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-empty-state strong {
+      color: var(--mxm-asst-fg);
+      font-weight: 600;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts {
+      display: flex;
+      align-items: stretch;
+      flex-wrap: wrap;
+      gap: 8px;
+      width: 100%;
+      margin-top: 12px;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts.has-divider {
+      padding-top: 12px;
+      border-top: 1px solid var(--mxm-asst-divider);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts > div {
+      display: flex;
+      align-items: stretch;
+      flex-wrap: wrap;
+      gap: 8px;
+      width: 100%;
+    }
+
+    :where(.${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts a, .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts button) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      flex: 1 1 92px;
+      min-width: 0;
+      padding: 7px 10px;
+      border: 1px solid var(--mxm-asst-edge);
+      border-radius: 9px;
+      background: var(--mxm-asst-bg);
+      color: var(--mxm-asst-fg);
+      font-size: 12px;
+      font-weight: 550;
+      line-height: 1.2;
+      text-decoration: none;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts a,
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts button {
+      transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+    }
+
+    :where(.${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts a:hover, .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts button:hover) {
+      background: var(--mxm-asst-hover);
+      color: var(--mxm-asst-fg);
+    }
+
+    :where(.${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts a:focus-visible, .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts button:focus-visible) {
+      outline: 2px solid var(--mxm-asst-accent);
+      outline-offset: 2px;
+    }
+
+    @media (max-width: 345px) {
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card {
+        padding: 12px;
+      }
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-well {
+        padding: 10px;
+      }
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-meta {
+        margin-left: 0;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card,
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-entering,
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-well,
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-dev-icon,
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts a,
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts button {
+        animation: none !important;
+        transition: none !important;
+      }
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-snow {
+        animation: none !important;
+        transform: none !important;
+        opacity: 0.75;
+      }
     }
   `;
-  document.head.appendChild(forceScrollStyle);
+  const ensureAssistantStyles = () => {
+    const existing = document.getElementById(ASSISTANT_STYLE_ID);
+    if (existing) return existing;
+    if (!document.head) return null;
+    const styleEl = document.createElement('style');
+    styleEl.id = ASSISTANT_STYLE_ID;
+    styleEl.textContent = ASSISTANT_CSS;
+    document.head.appendChild(styleEl);
+    return styleEl;
+  };
+  const groupLanguageRows = (matchRows) => {
+    const groups = Object.create(null);
+    const unlabelled = [];
+
+    for (let i = 0; i < matchRows.length; i++) {
+      const row = matchRows[i];
+      if (!row || typeof row !== 'object') continue;
+      const lang = typeof row.language === 'string' ? row.language.trim() : '';
+      if (lang) {
+        if (!groups[lang]) groups[lang] = [];
+        groups[lang].push(row);
+      } else {
+        unlabelled.push(row);
+      }
+    }
+
+    const entries = Object.entries(groups);
+    if (unlabelled.length) entries.push(['', unlabelled]);
+    return entries;
+  };
+
+  const buildContributorCardModel = () => {
+    const contributor = currentPageContributors[0];
+    const rawName = typeof contributor.name === 'string' ? contributor.name.trim() : String(contributor.name || '').trim();
+    const displayType = typeof contributor.type === 'string' ? contributor.type.trim() : '';
+    const isDev = rawName === ASSISTANT_DEV_NAME;
+    const ts = mxFormatDateTime(contributor.date);
+    const matchRows = mxGetPermissionRows(rawName);
+    const languageGroups = groupLanguageRows(relevantRows(matchRows)).map(([language, entries]) => {
+      const permission = permissionFor(entries);
+      const notes = [...new Set(
+        entries
+          .map((e) => (e && typeof e.note === 'string' ? e.note.trim() : ''))
+          .filter(Boolean)
+      )];
+      return { language, permission, notes };
+    });
+
+    const rawMxmLink = matchRows.find((r) => r && r.musixmatch_link)?.musixmatch_link || '';
+    const rawSlackLink = matchRows.find((r) => r && r.slack_link)?.slack_link || '';
+    const mxmLink = mxSafeUrl(rawMxmLink) ? rawMxmLink.trim() : '';
+    const slackLink = mxSafeUrl(rawSlackLink) ? rawSlackLink.trim() : '';
+    const contactEntry = (mxmLink || slackLink)
+      ? { ...(matchRows[0] || {}), musixmatch_link: mxmLink, slack_link: slackLink }
+      : null;
+
+    return {
+      contributor,
+      rawName,
+      displayType,
+      isDev,
+      ts,
+      languageGroups,
+      contactEntry
+    };
+  };
+
+  const renderPermissionPill = (permission) => {
+    if (permission) {
+      const helperHtml = String(mxStatus(permission) || '').trim();
+      if (helperHtml) return helperHtml;
+    }
+    return `<span class="mxm-asst-status-none">${mxIcon('info')}No data</span>`;
+  };
+
+  const renderContributorCardHtml = (model, animateEntry) => {
+    const enterClass = animateEntry ? ' is-entering' : '';
+    const headingHtml = `
+      <h2 class="mxm-asst-heading">
+        <img alt="" src="https://raw.githubusercontent.com/bryyce19/mxm-contribs/refs/heads/main/img/finallogosquare.png">
+        Latest Contributor
+      </h2>`;
+
+    const devClass = model.isDev ? ' is-dev' : '';
+    const roleHtml = mxRole(model.contributor);
+    const safeName = mxEscape(model.rawName || 'Unknown');
+    const safeType = model.displayType ? mxEscape(model.displayType) : '';
+    const contactsHtml = model.contactEntry
+      ? String(mxContacts(model.contactEntry) || '').trim()
+      : '';
+
+    const detailGroupsHtml = model.languageGroups.length > 0
+      ? model.languageGroups.map((group) => `
+          <div class="mxm-asst-group">
+            <div class="mxm-asst-line">
+              <strong class="mxm-asst-value">${mxEscape(group.language || 'Overwrite')}</strong>
+              ${renderPermissionPill(group.permission)}
+            </div>
+            ${group.notes.length > 0 ? `
+              <div class="mxm-asst-notes">
+                ${group.notes.map((note) => `<p class="mxm-asst-note"><span class="mxm-note-label">Note</span>${mxEscape(note)}</p>`).join('')}
+              </div>
+            ` : ''}
+          </div>
+        `).join('')
+      : '<p class="mxm-asst-empty-detail">No matching overwrite preference.</p>';
+
+    const contactsDividerClass = model.languageGroups.length > 1 ? ' has-divider' : '';
+
+    return `
+      ${headingHtml}
+      <section class="${ASSISTANT_CARD_CLASS} mxm-asst-card${devClass}${enterClass}" aria-label="Latest Contributor">
+        ${model.isDev ? '<div class="mxm-asst-snow" aria-hidden="true"></div>' : ''}
+        <div class="mxm-asst-inner">
+          <div class="mxm-asst-recent">
+            <div class="mxm-asst-item">
+              <div class="mxm-asst-identity">
+                <div class="mxm-asst-who">
+                  ${roleHtml ? `<span class="mxm-asst-role">${roleHtml}</span>` : ''}
+                  <span class="mxm-asst-name">${safeName}</span>
+                  ${model.isDev ? `<span class="mxm-asst-dev">${ASSISTANT_DEV_WRENCH_SVG}Dev</span>` : ''}
+                </div>
+                ${safeType ? `<div class="mxm-asst-meta${roleHtml ? '' : ' no-badge'}">${safeType}</div>` : ''}
+              </div>
+              ${(model.ts.date || model.ts.time) ? `
+                <div class="mxm-asst-date" title="${mxEscape(model.ts.full)}">
+                  ${mxEscape(model.ts.date)}
+                  ${model.ts.time ? `<span>${mxEscape(model.ts.time)}</span>` : ''}
+                </div>
+              ` : ''}
+            </div>
+          </div>
+          <div class="mxm-asst-well">
+            ${detailGroupsHtml}
+            ${contactsHtml ? `<div class="mxm-asst-contacts${contactsDividerClass}">${contactsHtml}</div>` : ''}
+          </div>
+        </div>
+      </section>
+    `;
+  };
+
+  // The current Studio removes the scroll view on collapse. Its header remains
+  // visible in the pill, so a matching header alone is never a valid mount.
+  function findAssistantBody() {
+    const menus = new Set(document.querySelectorAll(
+      '[style*="--mxm-backgroundPrimaryElevated"][style*="box-shadow"], [class*="r-e6wx2c"][class*="r-24i33s"]'
+    ));
+    if (!menus.size) {
+      for (const label of document.querySelectorAll('div[dir="auto"]')) {
+        if (label.childElementCount || label.textContent.trim() !== 'Assistant') continue;
+        let node = label.parentElement;
+        for (let i = 0; node && i < 7; i++, node = node.parentElement) {
+          if (node.clientWidth > 520) break;
+          if (node.children.length > 1 && node.clientHeight > 100) menus.add(node);
+        }
+      }
+    }
+    for (const menu of menus) {
+      const rect = menu.getBoundingClientRect();
+      if (rect.height < 110 || rect.width < 170 || rect.width > 520 ||
+          rect.right <= 0 || rect.left >= innerWidth || rect.bottom <= 0 || rect.top >= innerHeight ||
+          menu.closest('[hidden],[aria-hidden="true"]') || getComputedStyle(menu).visibility === 'hidden') continue;
+      const header = menu.firstElementChild;
+      const hasLabel = [...(header?.querySelectorAll('[dir="auto"]') || [])].some(el => el.textContent.trim() === 'Assistant');
+      const studioShell = menu.style.maxWidth === '360px' && menu.style.position === 'absolute' && header?.clientHeight === 60;
+      if (!hasLabel && !studioShell && !menu.matches('[class*="r-e6wx2c"]')) continue;
+      const body = [...menu.children].find(el => el !== header && /auto|scroll/.test(getComputedStyle(el).overflowY))
+        || menu.querySelector('[class*="r-150rngu"][class*="r-eqz5dr"]');
+      if (!body || body.clientHeight < 64 || body.matches('.r-pm9dpa,.r-18kxxzh') ||
+          body.closest('[aria-hidden="true"]') || getComputedStyle(body).opacity === '0') continue;
+      return { menu, body };
+    }
+    return null;
+  }
+
+  const assistantCard = document.createElement('div');
+  assistantCard.className = ASSISTANT_WRAPPER_CLASS;
+  enableClippedNameHint(assistantCard);
+  let renderedActivity;
+  let renderedPermissionVersion = -1;
+  function updateContributorDataCard(target = currentPageContributors.length && findAssistantBody()) {
+    const latest = currentPageContributors[0];
+    if (!target || !latest || lastTaskId !== activeTrack()) {
+      assistantCard.remove();
+      return;
+    }
+    const {menu, body} = target;
+    const rgb = getComputedStyle(menu).backgroundColor.match(/\d+/g);
+    const theme = rgb && rgb[3] !== '0' ? (Number(rgb[0]) < 128 ? 'dark' : 'light') : (isDark ? 'dark' : 'light');
+    if (assistantCard.dataset.mxmTheme !== theme) assistantCard.dataset.mxmTheme = theme;
+    if (renderedActivity !== latest || renderedPermissionVersion !== permissionVersion) {
+      ensureAssistantStyles();
+      assistantCard.innerHTML = renderContributorCardHtml(buildContributorCardModel(), renderedActivity !== latest);
+      assistantCard.querySelector('.mxm-asst-heading img').onerror = e => e.target.remove();
+      addAvatar(assistantCard.querySelector('.mxm-asst-item'), latest.avatar, true);
+      const cacheState = getPermissionCacheBannerState();
+      if (cacheState) {
+        const well = assistantCard.querySelector('.mxm-asst-well');
+        if (well) {
+          const note = document.createElement('p');
+          note.className = 'mxm-cache-note';
+          note.textContent = cacheState.note;
+          well.appendChild(note);
+        }
+      }
+      renderedActivity = latest;
+      renderedPermissionVersion = permissionVersion;
+    }
+    if (assistantCard.parentNode !== body) {
+      // Only borrow space from Studio’s own top padding, never clip the border.
+      const inset = parseFloat(getComputedStyle(body).paddingTop) || 0;
+      assistantCard.style.marginTop = -Math.min(inset, 7) + 'px';
+      body.prepend(assistantCard);
+    }
+  }
+
+  // Only watch the mounted shell for re-created children. A slow fallback finds
+  // replaced shells and mode switches without watching every editor keystroke.
+  let observedMenu;
+  let menuRefresh;
+  const menuObserver = new MutationObserver(() => {
+    if (menuRefresh) return;
+    menuRefresh = setTimeout(() => {
+      menuRefresh = null;
+      updateContributorDataCard();
+    }, 80);
+  });
+  function watchAssistant() {
+    if (!currentPageContributors.length && !observedMenu && !assistantCard.isConnected) return;
+    const target = currentPageContributors.length && activeTrack() && findAssistantBody();
+    // Keep observing the collapsed header until Studio removes the entire shell.
+    const menu = currentPageContributors.length && activeTrack()
+      ? target?.menu || (observedMenu?.isConnected ? observedMenu : document.querySelector(
+          '[style*="--mxm-backgroundPrimaryElevated"][style*="box-shadow"][style*="max-width: 360px"]'
+        ))
+      : null;
+    if (menu !== observedMenu) {
+      menuObserver.disconnect();
+      observedMenu = menu;
+      if (menu) menuObserver.observe(menu, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
+    }
+    updateContributorDataCard(target);
+  }
+  document.addEventListener('visibilitychange', watchAssistant);
+  setInterval(() => { if (!document.hidden) watchAssistant(); }, 750);
+
+  // Localized labels used by Studio for the Send action.
+  const sendButtonTexts = new Set([
+    'إرسال',      // Arabic
+    'পাঠাও',      // Assamese
+    'পাঠান',      // Bengali
+    'Ipadala',    // Bikol
+    'Enviar',     // Brazilian Portuguese
+    'Изпрати',    // Bulgarian
+    'Ipadala',    // Cebuano
+    '发送',       // Chinese
+    'Pošalji',    // Croatian
+    'Odeslat',    // Czech
+    'Send',       // Danish/English
+    'Versturen',  // Dutch
+    'Lähetä',     // Finnish
+    'Envoyer',    // French
+    'Senden',     // German
+    'Στείλε',     // Greek
+    'Voye',       // Haitian Creole
+    'भेजें',      // Haryanvi/Hindi
+    'Aika',       // Hausa
+    'שלח',        // Hebrew
+    'Küldés',     // Hungarian
+    'Ziga',       // Igbo
+    'Kirim',      // Indonesian/Javanese/Sundanese
+    'Invia',      // Italian
+    '送信',       // Japanese
+    '보내기',     // Korean
+    'Tinda',      // Lingála
+    'Hantar',     // Malay
+    'അയയ്ക്കുക',  // Malayalam
+    'पाठवा',      // Marathi
+    'पठाउनुहोस्', // Nepali
+    'Sende',      // Norwegian
+    'ପଠାନ୍ତୁ',    // Odia
+    'ارسال',      // Persian
+    'ਭੇਜੋ',       // Punjabi
+    'Wyślij',     // Polish
+    'Enviar',     // Portuguese/Spanish
+    'Trimite',    // Romanian
+    'Отправить',  // Russian
+    'प्रेषय',     // Sanskrit
+    'Tumira',     // Shona
+    'Odoslať',    // Slovak
+    'Skicka',     // Swedish
+    'Ipadala',    // Tagalog
+    'அனுப்பு',    // Tamil
+    'పంపండి',     // Telugu
+    'ส่ง',        // Thai
+    'Rhumela',    // Tsonga/Venda
+    'Gönder',     // Turkish
+    'Надіслати',  // Ukrainian
+    'بھیجیں',     // Urdu
+    'Gửi',        // Vietnamese
+    'Ránṣẹ́',     // Yoruba
+    'Thumela'     // Xhosa/Zulu
+  ]);
+
+  // Capture before Studio handles Send. Only the confirmed button gets a single replay.
+  document.addEventListener('click', event => {
+    const target = event.target.closest?.('div[role="button"], button, [tabindex="0"]');
+    if (!target || !sendButtonTexts.has(target.textContent.trim())) return;
+    if (!lastTaskId || activeTrack() !== lastTaskId || confirmedSendButton === target) return;
+    const latest = currentPageContributors[0];
+    if (!latest) return;
+    const name = latest.name.toLowerCase();
+    if (name === localStorage.getItem('mxmMyName')?.trim().toLowerCase()) return;
+    const rows = mxGetPermissionRows(latest.name);
+    const permission = permissionFor(relevantRows(rows));
+    if (permission !== 'ask' && permission !== 'no' && permission !== 'no / notify') return;
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (dismissWarning) return;
+    const popup = createOverwritePopup(latest.name, permission);
+    const cacheState = getPermissionCacheBannerState();
+    if (cacheState) {
+      const actions = popup.querySelector('.mxm-popup-actions');
+      if (actions) {
+        const note = document.createElement('p');
+        note.className = 'mxm-cache-note';
+        note.textContent = cacheState.note;
+        actions.before(note);
+      }
+    }
+    if (latest.avatar) {
+      const photo = new Image(18, 18);
+      photo.alt = '';
+      photo.referrerPolicy = 'no-referrer';
+      photo.style.cssText = 'display:inline-block;vertical-align:middle;margin-right:5px;border-radius:50%;object-fit:cover';
+      photo.onerror = () => photo.remove();
+      photo.src = latest.avatar;
+      popup.querySelector('.mxm-popup-desc b').prepend(photo);
+    }
+    popup.dataset.mxmTheme = isDark ? 'dark' : 'light';
+    popup.style.zIndex = '10000002';
+    const backdrop = document.createElement('div');
+    backdrop.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000001';
+    document.body.append(backdrop, popup);
+    const token = generation;
+    const cancel = popup.querySelector('#mxm-cancel-overwrite');
+    const proceed = popup.querySelector('#mxm-confirm-overwrite');
+    dismissWarning = () => {
+      popup.remove();
+      backdrop.remove();
+      popup.detachKeydown();
+      dismissWarning = null;
+    };
+    cancel.onclick = () => {
+      dismissWarning();
+      target.focus({ preventScroll: true });
+    };
+    proceed.onclick = () => {
+      dismissWarning();
+      if (!target.isConnected || generation !== token || activeTrack() !== lastTaskId) return;
+      confirmedSendButton = target;
+      try { target.click(); }
+      finally { confirmedSendButton = null; }
+    };
+    cancel.focus({ preventScroll: true });
+  }, true);
+
+  // Studio changes routes without reloading. Older browsers lack the Navigation API.
+  if (window.navigation) window.navigation.addEventListener('currententrychange', syncTrack);
+  else setInterval(syncTrack, 500);
+  window.addEventListener('pageshow', syncTrack);
+  syncTrack();
 
   // --- Force scrollability even when page is locked by a modal ---
   // Mouse wheel support

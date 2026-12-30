@@ -382,8 +382,9 @@
       <section id="viewer">
         <h2>View contributors</h2>
         <p>Open a track in <a href="https://curators.musixmatch.com/">the studio</a> or <a href="https://curators-beta.musixmatch.com/">the beta studio</a>. The viewer works in the track editor on <code>/tool</code> pages, including mission tracks.</p>
-        <p>Select the 👥 people button labeled <strong>View Contributors</strong>. The <strong>Most recent</strong> entry shows who last contributed and what they changed. You can also check the contributor card in the studio’s Assistant panel.</p>
-        <p>Earlier edits are grouped by month. Choose <strong>Load More</strong> for older entries. When a name has a chevron, expand it to see language preferences, notes and any profile or Slack links.</p>
+        <p>Select the 👥 people button labeled <strong>View Contributors</strong>. The <strong>Most recent</strong> entry shows the latest dated activity reported by Musixmatch. You can also check the contributor card in the studio’s Assistant panel.</p>
+        <p>Musixmatch can record several events for one edit. The viewer combines consecutive events from the same display name and role within 30 seconds of the newest event. Labels such as <strong>Lyrics</strong> and <strong>Structure</strong> describe the activity Musixmatch reported. <strong>Contribution</strong> means the type is unclear.</p>
+        <p>Earlier edits are grouped by month. Choose <strong>Load More</strong> for older entries. Select the magnifying glass to search by name, show only Specialists, or select Unique to see the latest entry per name. The refresh arrow in the panel header reloads history and permissions. Press Escape to return to the full list. When a name has a chevron, expand it to see language preferences, notes and any profile or Slack links.</p>
         <h3>Role badges</h3>
         <ul class="roles">
           <li><img src="./img/spec1.png" alt="">Specialist</li>
@@ -395,18 +396,23 @@
 
       <section id="permissions">
         <h2>Before you overwrite an edit</h2>
-        <p>Check the notes for the language you’re editing. When you select <strong>Send</strong>, the viewer checks the latest contributor’s first matching permission record. It can miss a language-specific preference.</p>
+        <p>Check the notes for the language you’re editing. Permissions load directly from the shared Google Sheet (read-only, anonymous access) instead of the old personal sheet and OpenSheet. If a refresh fails or times out, the viewer keeps your last saved sheet copy in this browser and flags it as stale—use the refresh arrow in the panel header to retry.</p>
+        <p>The viewer matches the song’s reported lyrics language (including regional variants such as Brazilian Portuguese), then checks for a general preference if there is no match. If the language is unknown, the viewer checks all preferences and warns if any require permission or prohibit overwriting. The reported language may differ from the language you’re editing.</p>
         <dl>
           <dt>🔓 Overwrites allowed</dt>
           <dd>You can edit the contribution. Check for any special instructions first.</dd>
           <dt>🙋‍🔒 Ask first</dt>
-          <dd>The overwrite warning shows 🙋‍♂️. Choose <strong>Cancel</strong> and contact the contributor. Wait for their permission before sending.</dd>
+          <dd>Choose <strong>Go back</strong> and contact the contributor. Wait for their permission before sending.</dd>
+          <dt>⚠️ No / Notify</dt>
+          <dd>Per the permission sheet legend, it would be nice to notify the contributor before overwriting. Check their notes first, since some <strong>No / Notify</strong> entries ask you not to overwrite or to DM them on Slack.</dd>
           <dt>🔒 Don’t overwrite</dt>
           <dd>Leave the existing work in place. If you spot a mistake, contact the contributor or ask staff for guidance.</dd>
+          <dt>No opinion</dt>
+          <dd>The contributor has not stated an overwrite preference. Check any notes or contact them if you’re unsure.</dd>
           <dt>🛠️ Staff discretion</dt>
           <dd>Use your judgment and follow the guidance for your task.</dd>
           <dt>No overwrite info</dt>
-          <dd>The Assistant card may show 🔒 No data. The viewer couldn’t confirm a preference. Check with the contributor if you’re unsure.</dd>
+          <dd>You may see <strong>No info</strong> or <strong>No data</strong>. The viewer couldn’t confirm a preference. Check with the contributor if you’re unsure.</dd>
         </dl>
         <figure>
           <a href="./img/splashfinalv5.png" target="_blank" rel="noopener"><img src="./img/splashfinalv5.png" alt="Open the full-size studio example showing the overwrite warning and contributor list" width="3024" height="1642" loading="lazy"></a>
@@ -420,13 +426,13 @@
         <h2>Viewer controls</h2>
         <dl>
           <dt>🌗 Change the theme</dt>
-          <dd>Select the moon in the panel header to switch between light and dark. The viewer remembers your choice in this browser.</dd>
+          <dd>Select the sun or moon in the panel header to switch between light and dark. The viewer remembers your choice in this browser.</dd>
           <dt>Resize or close the panel</dt>
-          <dd>Drag the left edge to change the width. Right-click the 👥 people button and choose <strong>📏 Reset Panel Size</strong> to restore it. Close with ✖ or click outside the panel.</dd>
+          <dd>Drag the left edge to change the width. Right-click the 👥 people button and choose <strong>Reset Panel Size</strong> to restore it. Close with ✖ or click outside the panel.</dd>
           <dt>📋 Copy the track ID</dt>
           <dd>Use the clipboard button in the panel header to copy the current track ID when reporting a problem.</dd>
           <dt>Identify your own contributions</dt>
-          <dd>Right-click the 👥 people button and choose <strong>🙋‍♂️ Set My Name</strong>. Enter your name exactly as it appears on the permission sheet. The viewer skips warnings when the latest name matches yours. Enter <code>REMOVE</code> to clear it.</dd>
+          <dd>Right-click the 👥 people button and choose <strong>Set My Name</strong>. The viewer checks your Studio account menu for a suggested name. Confirm or edit it to match the permission sheet. The viewer skips warnings when the latest name matches yours. Select <strong>Save</strong> to remember your name or <strong>Clear</strong> to remove it.</dd>
         </dl>
       </section>
 
@@ -449,6 +455,10 @@
         <details>
           <summary>The viewer asks me to open track info</summary>
           <p>Open the studio’s track info tab for the current song, then try the 👥 people button again. If it happens on multiple tracks, report the issue below.</p>
+        </details>
+        <details>
+          <summary>Permissions show as stale or don’t update</summary>
+          <p>If Google Sheets can’t be reached, the viewer falls back to the last saved copy in this browser and marks the data as stale. Confirm Tampermonkey allows access to <code>docs.google.com</code>, then use the refresh arrow in the panel header once you’re online.</p>
         </details>
         <details>
           <summary>The panel is empty or shows the wrong song</summary>
