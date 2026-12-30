@@ -190,6 +190,8 @@
       color: #646464;
     }
 
+    .release-section { margin: 18px 0 10px var(--text-inset); font-size: 17px; }
+
     .version-content {
       margin: 0 0 20px var(--text-inset);
       padding: 0;
@@ -338,16 +340,46 @@
     <details open>
       <summary>
         <span>Version 5.6.0</span>
-        <span class="version-date">December 28, 2026</span>
+        <span class="version-date">December 29, 2026</span>
       </summary>
+      <h2 class="release-section">Contributor history</h2>
       <ul class="version-content">
-        <li class="improvement"><i class="fas fa-arrow-up"></i> Refreshed both themes, the menu and overwrite warnings with Studio typography, clearer permission icons and subtle animations that respect reduced motion.</li>
-        <li class="improvement"><i class="fas fa-arrow-up"></i> Added search, specialist and unique-name filters, manual refresh, suggested Studio names, labeled notes and copyable diagnostics.</li>
-        <li class="improvement"><i class="fas fa-arrow-up"></i> Switched permission loading from the personal sheet and OpenSheet to direct anonymous GET requests against the shared Google Sheet.</li>
-        <li class="improvement"><i class="fas fa-arrow-up"></i> Cached the last valid permission sheet locally with a stale-data indicator when refreshes fail, improved language matching (including Brazilian Portuguese), and restored the red <strong>Don’t overwrite</strong> and yellow <strong>Ask first</strong> warnings.</li>
-        <li class="improvement"><i class="fas fa-arrow-up"></i> Overwrite warnings now check the reported lyrics language before general preferences.</li>
-        <li class="improvement"><i class="fas fa-arrow-up"></i> Grouped consecutive events from the same name and role within 30 seconds. The most recent entry now appears only once.</li>
-        <li class="fix"><i class="fas fa-wrench"></i> Restored the smaller contributor card when Assistant reopens and prevented late responses from showing the previous track’s history.</li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Search by contributor name. Combine <strong>Specialists</strong> and <strong>Unique</strong> to see the latest entry for each specialist name. <strong>Clear</strong> resets the search and filters.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Refresh history without reloading Studio. The header stays visible as you scroll, so you can also copy the track ID, switch themes or close the panel.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Consecutive events with the same name and role within 30 seconds now share one entry. Activity labels summarize the edits reported by Musixmatch.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>The latest entry appears only once. If it’s the only entry, the panel tells you there’s no earlier history.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Scan history by month and year, with clearer dates, times, profile pictures and role badges. Expand a name to see language preferences, labeled notes and available Profile and Slack links.</span></li>
+      </ul>
+      <h2 class="release-section">Overwrite preferences</h2>
+      <ul class="version-content">
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>The viewer reads the <a href="https://docs.google.com/spreadsheets/d/1nwL399kduU9pGyRBNgDcOhwt1DlQ5kSWI_Bj7jByJKE/edit?gid=0">shared permission spreadsheet</a> directly, including both links in a specialist’s name cell. Changes to notes, preferences and contact links no longer need to be copied into a second sheet or passed through OpenSheet.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>If a refresh fails or returns unusable data, the viewer keeps the last valid copy on your device and flags it as out of date.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Name matching ignores capitalization and decorative emoji. The viewer keeps the original spelling and emoji on screen.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Warnings check the reported lyrics language first, then general preferences. Matching now handles regional differences such as Brazilian and European Portuguese. If the language is unknown, the viewer checks all listed preferences.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>If no preference applies to the song, Most Recent and Assistant show another listed language for reference. Entries with notes appear first. Expand the remaining languages to read their preferences. These reference entries don’t trigger a Send warning.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>The sheet’s “No / Notify” appears in red as <strong>Don’t overwrite</strong>. “Ask” appears in yellow as <strong>Ask first</strong>. <strong>Allowed</strong> stays green. <strong>No opinion</strong> is distinct from missing information.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>The warning shows the contributor’s picture beside their name, matching permission icons, language details and notes on separate lines. The actions are <strong>Go back</strong> and <strong>Proceed Anyway</strong>.</span></li>
+      </ul>
+      <h2 class="release-section">Studio Assistant</h2>
+      <ul class="version-content">
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Latest Contributor now has its own heading and viewer icon above a compact card aligned with Studio’s suggestions. A subtle background behind the name uses the contributor’s profile picture.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>The card shows the latest activity, role, date, language preferences and notes, with direct links when available. Multiple languages share a single card.</span></li>
+        <li class="fix"><i class="fas fa-wrench" aria-hidden="true"></i><span>Fixed the card disappearing when you minimize and reopen Assistant. It also follows Studio when the panel is rebuilt.</span></li>
+        <li class="fix"><i class="fas fa-wrench" aria-hidden="true"></i><span>Fixed a timing issue that could show the previous track’s history after switching songs.</span></li>
+      </ul>
+      <h2 class="release-section">Appearance and settings</h2>
+      <ul class="version-content">
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Updated light and dark themes with Studio typography, colors, spacing and icons. The panel still remembers your theme and width.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Refined panel placement, long-name handling and dropdowns. Removed redundant tooltips and the hover effect on the Assistant card. Subtle transitions respect reduced-motion settings.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Right-click the viewer button for the reorganized menu, including the website, documentation, Debug Mode, <strong>Set My Name</strong> and <strong>Reset Panel Size</strong>.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Set My Name can suggest your Studio display name. Review it before saving, enter it manually or clear the saved name.</span></li>
+      </ul>
+      <h2 class="release-section">Troubleshooting and website</h2>
+      <ul class="version-content">
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Separate messages explain when a track has no history and when history couldn’t load. Both include updated next steps.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Expand <strong>Technical Information</strong> to see labeled details. Use <strong>Copy details</strong> to include them in a bug report.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Added automated tests for spreadsheet loading, cached data, language matching, fallback notes and Send warnings.</span></li>
+        <li class="improvement"><i class="fas fa-arrow-up" aria-hidden="true"></i><span>Refreshed the website navigation, installation dialog, guide, version history and known bugs page.</span></li>
       </ul>
     </details>
 

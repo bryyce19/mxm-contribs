@@ -664,7 +664,7 @@
       style="display:none;visibility:hidden"></iframe></noscript>
 
   <div class="top-banner" id="topBanner">
-    <span class="top-banner-text">Version 5.6.0 groups related edits and restores the Assistant card when reopened. <a href="./changelog">See changes</a></span>
+    <span class="top-banner-text">New in 5.6.0 — search contributor history and see preferences directly from the shared sheet. <a href="./changelog">See changes</a></span>
     <button type="button" class="top-banner-close" id="topBannerClose" title="Dismiss" aria-label="Dismiss banner"><i
         class="fas fa-times"></i></button>
   </div>
@@ -770,7 +770,7 @@
     (function () {
       const banner = document.getElementById('topBanner');
       const closeBtn = document.getElementById('topBannerClose');
-      const key = 'mxm-contribs-banner-closed';
+      const key = 'mxm-contribs-banner-closed-5.6.0';
       if (localStorage.getItem(key) === '1' && banner) {
         banner.classList.add('hidden');
 
