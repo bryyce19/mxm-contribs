@@ -15,7 +15,7 @@
   <meta property="og:title" content="Musixmatch Contributor Viewer">
   <meta property="og:description"
     content="Unofficial script to enhance the Musixmatch studio with contributor tools, filters, and more.">
-  <meta property="og:image" content="https://bryyce19.github.io/mxm-contribs/img/viewer-56.png">
+  <meta property="og:image" content="https://bryyce19.github.io/mxm-contribs/img/hero-56.png">
   <meta property="og:url" content="https://bryyce19.github.io/mxm-contribs/">
   <meta property="og:type" content="website">
   <!-- Twitter Card -->
@@ -23,7 +23,7 @@
   <meta name="twitter:title" content="Musixmatch Contributor Viewer">
   <meta name="twitter:description"
     content="Enhance the Musixmatch studio with contributor filters, permissions, and extras.">
-  <meta name="twitter:image" content="https://bryyce19.github.io/mxm-contribs/img/viewer-56.png">
+  <meta name="twitter:image" content="https://bryyce19.github.io/mxm-contribs/img/hero-56.png">
   <meta name="theme-color" content="#FF5228">
 
   <!-- Favicon for Google Search -->
@@ -339,12 +339,14 @@
       opacity: 1;
     }
 
-    .button.staff {
-      background-color: #6f42c1;
-    }
-
-    .button.staff:hover {
-      background-color: #5a32a3;
+    .button.staff:disabled {
+      background: #e6e6e6;
+      color: #686868;
+      border: none;
+      box-shadow: none;
+      transform: none;
+      cursor: not-allowed;
+      font-family: inherit;
     }
 
     /* 3D Tilt Styles */
@@ -664,7 +666,7 @@
       style="display:none;visibility:hidden"></iframe></noscript>
 
   <div class="top-banner" id="topBanner">
-    <span class="top-banner-text">New in 5.6.0 — search contributor history and see preferences directly from the shared sheet. <a href="./changelog">See changes</a></span>
+    <span class="top-banner-text">v5.6 is here! A fresh look and a rebuilt permissions backend. <a href="./changelog">See changes</a></span>
     <button type="button" class="top-banner-close" id="topBannerClose" title="Dismiss" aria-label="Dismiss banner"><i
         class="fas fa-times"></i></button>
   </div>
@@ -707,18 +709,17 @@
     more.</p>
   <a class="button" id="installBtn" href="#"><i class="fas fa-download"></i> Install Script</a>
 
-  <div style="margin: 40px auto 30px; width: min(92%, 820px);">
+  <div style="margin: 40px auto 30px; width: min(94%, 1120px);">
     <div class="tilt-card">
       <div class="tilt-inner">
-        <a href="./img/viewer-56.png" target="_blank" rel="noopener"><img src="./img/viewer-56.png" width="1832" height="1060" alt="Contributor search and an Ask first warning with a specialist’s note. Open full size."></a>
+        <a href="./img/hero-56.png" target="_blank" rel="noopener"><img src="./img/hero-56.png" width="2680" height="1160" alt="Assistant, contributor history and an Ask first warning in light mode. Open full size."></a>
       </div>
     </div>
-    <p style="font-size: 14px; color: #777; margin-top: 10px;">Contributor history and an overwrite warning with sample data.</p>
   </div>
 
   <section class="alt-options">
     <h2>More Options</h2>
-    <p>Update your script, try the beta version, or install the staff viewer</p>
+    <p>Update your script or try the beta version.</p>
     <div class="option-buttons">
       <a class="button update"
         href="https://github.com/bryyce19/mxm-contribs/raw/refs/heads/main/Musixmatch-Contributor-Viewer.user.js"
@@ -728,10 +729,9 @@
       <a class="button beta" href="https://bryyce19.github.io/mxm-contribs/beta" target="_blank">
         <i class="fas fa-flask"></i> Try Beta
       </a>
-      <a class="button staff" href="https://github.com/bryyce19/mxm-contribs/raw/refs/heads/main/Staff-Viewer.user.js"
-        target="_blank">
+      <button class="button staff" type="button" disabled>
         <i class="fas fa-users"></i> Staff Viewer
-      </a>
+      </button>
     </div>
   </section>
 
