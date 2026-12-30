@@ -608,6 +608,7 @@
 
   // Use the recording's lyrics language, never the browser or Studio UI locale.
   let trackLanguages = [];
+  let trackLanguageLabel = '';
   const normalizePermission = value => String(value ?? '')
     .replace(/[\u200b-\u200d\ufeff]/g, '')
     .trim()
@@ -825,6 +826,173 @@
     const rows = (exactRows?.length ? exactRows : initRows) || [];
     const primary = relevantRows(rows);
     return [...primary, ...rows.filter(row => !primary.includes(row))];
+  };
+
+  const formatLanguageCode = (value) => {
+    const canon = canonicalLanguage(value);
+    if (!canon || canon === 'und') return '';
+    try {
+      const display = new Intl.DisplayNames(['en'], { type: 'language' }).of(canon);
+      if (display && display.toLowerCase() !== canon.toLowerCase()) return display;
+    } catch {}
+    return canon;
+  };
+
+  const getCurrentTrackLanguageLabel = () => {
+    const profile = getTrackLanguageProfile();
+    if (!profile.size) return '';
+    if (trackLanguageLabel && !/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/i.test(trackLanguageLabel)) {
+      return trackLanguageLabel;
+    }
+    const labels = [...new Set([...profile.exact].map(formatLanguageCode).filter(Boolean))];
+    return labels.join(', ') || trackLanguageLabel;
+  };
+
+  const buildPopupLinkPairs = (rows) => {
+    const mxLinks = [...new Set(rows.map((r) => mxSafeUrl(r.musixmatch_link)).filter(Boolean))];
+    const slLinks = [...new Set(rows.map((r) => mxSafeUrl(r.slack_link)).filter(Boolean))];
+    const count = Math.max(mxLinks.length, slLinks.length);
+    const pairs = [];
+    for (let i = 0; i < count; i++) {
+      pairs.push({ musixmatch_link: mxLinks[i] || '', slack_link: slLinks[i] || '' });
+    }
+    return pairs;
+  };
+
+  const groupLanguageRows = (matchRows) => {
+    const groups = Object.create(null);
+    const unlabelled = [];
+
+    for (let i = 0; i < matchRows.length; i++) {
+      const row = matchRows[i];
+      if (!row || typeof row !== 'object') continue;
+      const lang = typeof row.language === 'string' ? row.language.trim() : '';
+      if (lang) {
+        if (!groups[lang]) groups[lang] = [];
+        groups[lang].push(row);
+      } else {
+        unlabelled.push(row);
+      }
+    }
+
+    const entries = Object.entries(groups);
+    if (unlabelled.length) entries.push(['', unlabelled]);
+    return entries;
+  };
+
+  const buildOtherLanguageFallbackModel = (matchRows) => {
+    if (!Array.isArray(matchRows) || !matchRows.length) return null;
+    if (!getTrackLanguageProfile().size) return null;
+    if (relevantRows(matchRows).length > 0) return null;
+
+    const groups = groupLanguageRows(matchRows).map(([language, entries]) => {
+      const permissions = [...new Set(
+        entries
+          .map((e) => normalizePermission(e?.permission))
+          .filter(Boolean)
+      )];
+      const notes = [...new Set(
+        entries
+          .map((e) => (e && typeof e.note === 'string' ? e.note.trim() : ''))
+          .filter(Boolean)
+      )];
+      const linkPairs = buildPopupLinkPairs(entries);
+      return { language, permissions, notes, linkPairs };
+    });
+    if (!groups.length) return null;
+
+    const firstWithNote = groups.findIndex((g) => g.notes.length > 0);
+    const primaryIndex = firstWithNote >= 0 ? firstWithNote : 0;
+    const primaryGroup = groups[primaryIndex];
+    const extraGroups = groups.filter((_, i) => i !== primaryIndex);
+
+    const nonEmptyLinkSigs = new Set(
+      groups.filter((g) => g.linkPairs.length > 0).map((g) => JSON.stringify(g.linkPairs))
+    );
+    const showLinksPerGroup = nonEmptyLinkSigs.size > 1;
+    const sharedLinkPairs = showLinksPerGroup ? [] : buildPopupLinkPairs(matchRows);
+
+    const trackLanguage = getCurrentTrackLanguageLabel() || 'this language';
+    return {
+      trackLanguage,
+      totalGroups: groups.length,
+      primaryGroup,
+      extraGroups,
+      showLinksPerGroup,
+      sharedLinkPairs
+    };
+  };
+
+  const renderFallbackLinks = (pairs, asAssistant) => {
+    const html = pairs.map((entry) => mxContacts(entry)).filter(Boolean).join('');
+    if (!html) return '';
+    return `<div class="${asAssistant ? 'mxm-asst-contacts ' : ''}mxm-other-pref-group-links">${html}</div>`;
+  };
+
+  const renderFallbackGroupHtml = (group, { asAssistant = false, showLinks = false } = {}) => {
+    const badgesHtml = group.permissions.length > 0
+      ? group.permissions.map((p) => mxStatus(p)).join('')
+      : (asAssistant ? `<span class="mxm-asst-status-none">${mxIcon('info')}No data</span>` : mxStatus(''));
+    const noteClass = asAssistant ? 'mxm-asst-note mxm-other-pref-note' : 'mxm-detail-note mxm-other-pref-note';
+    const notesHtml = group.notes.length > 0
+      ? `<div class="mxm-other-pref-notes">${group.notes.map((note) => `<p class="${noteClass}"><span class="mxm-note-label">Note</span>${mxEscape(note)}</p>`).join('')}</div>`
+      : '';
+    const linksHtml = showLinks ? renderFallbackLinks(group.linkPairs, asAssistant) : '';
+    return `
+      <div class="mxm-other-pref-line">
+        <strong class="mxm-other-pref-lang">${mxEscape(group.language || 'Other language')}</strong>
+        <span class="mxm-other-pref-badges">${badgesHtml}</span>
+      </div>
+      ${notesHtml}
+      ${linksHtml}
+    `;
+  };
+
+  const getOtherPrefToggleLabel = (count) =>
+    `${count} other listed ${count === 1 ? 'preference' : 'preferences'}`;
+
+  const renderOtherLanguageFallbackHtml = (fallback, { asAssistant = false, includeSharedLinks = true } = {}) => {
+    const caption = fallback.totalGroups === 1
+      ? 'Listed for another language'
+      : 'Listed for other languages';
+    const primaryHtml = renderFallbackGroupHtml(fallback.primaryGroup, {
+      asAssistant,
+      showLinks: fallback.showLinksPerGroup
+    });
+    const extraCount = fallback.extraGroups.length;
+    const moreHtml = extraCount > 0 ? `
+      <div class="mxm-other-pref-more">
+        <button type="button" class="mxm-other-pref-toggle" aria-expanded="false">
+          <span>${mxEscape(getOtherPrefToggleLabel(extraCount))}</span>
+          ${mxIcon('down', 'mxm-icon-down')}
+        </button>
+        <div class="${asAssistant ? 'mxm-asst-disclosure' : 'mxm-disclosure'} mxm-other-pref-disclosure" aria-hidden="true" inert>
+          <div class="mxm-disclosure-inner">
+            <div class="mxm-other-pref-list">
+              ${fallback.extraGroups.map((group) => `
+                <div class="mxm-other-pref-extra">
+                  ${renderFallbackGroupHtml(group, { asAssistant, showLinks: fallback.showLinksPerGroup })}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    ` : '';
+    const sharedLinksHtml = includeSharedLinks && !fallback.showLinksPerGroup && fallback.sharedLinkPairs.length > 0
+      ? `<div class="mxm-other-pref-contacts">${fallback.sharedLinkPairs.map((entry) => mxContacts(entry)).filter(Boolean).join('')}</div>`
+      : '';
+    return `
+      <div class="mxm-other-pref${asAssistant ? ' mxm-asst-other-pref' : ''}">
+        <p class="mxm-other-pref-msg">No preference listed for ${mxEscape(fallback.trackLanguage)}.</p>
+        <div class="mxm-other-pref-card">
+          <div class="mxm-other-pref-caption">${caption}</div>
+          ${primaryHtml}
+        </div>
+        ${moreHtml}
+        ${sharedLinksHtml}
+      </div>
+    `;
   };
 
   const mxFormatDateTime = (date) => {
@@ -1427,6 +1595,128 @@
       border-radius: 0;
       border-top: 1px solid var(--mxm-cv-border);
     }
+    .mxm-other-pref {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--mxm-cv-border);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .mxm-other-pref-msg {
+      margin: 0 0 7px;
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--mxm-cv-text-secondary);
+      overflow-wrap: anywhere;
+    }
+    .mxm-other-pref-card {
+      padding: 8px 9px;
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 8px;
+      background: var(--mxm-cv-bg);
+    }
+    .mxm-other-pref-caption {
+      margin: 0 0 5px;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.3;
+      color: var(--mxm-cv-text-secondary);
+    }
+    .mxm-other-pref-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      min-width: 0;
+    }
+    .mxm-other-pref-lang {
+      font-size: 12.5px;
+      font-weight: 600;
+      line-height: 1.35;
+      text-align: left;
+      color: var(--mxm-cv-text);
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .mxm-other-pref-badges {
+      display: inline-flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 4px;
+      flex: 0 1 auto;
+    }
+    .mxm-other-pref-notes {
+      margin-top: 6px;
+    }
+    .mxm-panel .mxm-other-pref-note {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .mxm-other-pref-note + .mxm-other-pref-note {
+      margin-top: 5px;
+    }
+    .mxm-other-pref-more {
+      margin-top: 7px;
+    }
+    .mxm-other-pref-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 9px;
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 8px;
+      background: var(--mxm-cv-bg);
+      color: var(--mxm-cv-text-secondary);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 550;
+      line-height: 1.3;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+    }
+    .mxm-other-pref-toggle:hover {
+      background: var(--mxm-cv-hover);
+      color: var(--mxm-cv-text);
+    }
+    .mxm-other-pref-toggle:focus-visible {
+      outline: 2px solid var(--mxm-cv-accent);
+      outline-offset: 2px;
+    }
+    .mxm-other-pref-toggle .mxm-icon-down {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      stroke-width: 2;
+      transition: transform 180ms var(--mxm-cv-ease);
+    }
+    .mxm-other-pref-toggle[aria-expanded="true"] .mxm-icon-down {
+      transform: rotate(180deg);
+    }
+    .mxm-other-pref-list {
+      margin-top: 6px;
+      padding: 8px 9px;
+      border: 1px solid var(--mxm-cv-border);
+      border-radius: 8px;
+      background: var(--mxm-cv-bg);
+    }
+    .mxm-other-pref-extra + .mxm-other-pref-extra {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--mxm-cv-divider);
+    }
+    .mxm-other-pref-contacts {
+      margin-top: 8px;
+    }
+    .mxm-other-pref-group-links {
+      margin-top: 7px;
+    }
     .mxm-panel .mxm-detail-note { margin: 5px 0 8px; }
     .mxm-panel .mxm-detail-note:last-child { margin-bottom: 0; }
     .mxm-note-label { display: block; text-align: left; font-weight: 400; margin-bottom: 2px; color: var(--mxm-cv-text-secondary); }
@@ -1694,6 +1984,8 @@
       .mxm-panel .mxm-who .mxm-icon-down,
       .mxm-panel .mxm-tech-toggle,
       .mxm-panel .mxm-tech-toggle .mxm-icon,
+      .mxm-panel .mxm-other-pref-toggle,
+      .mxm-panel .mxm-other-pref-toggle .mxm-icon-down,
       .mxm-panel .mxm-load-more,
       .mxm-panel .mxm-link,
       .mxm-panel .mxm-filter-chip,
@@ -1971,12 +2263,12 @@
     tools.append(search, filterRow);
     header.appendChild(tools);
 
-    const buildItemRow = (contributor, isRecent = false, recentPermission = '') => {
+    const buildItemRow = (contributor, isRecent = false, recentPermission = '', allowExpand = true) => {
       const name = String(contributor?.name ?? '');
       const typeText = String(contributor?.type ?? '').trim();
       const isSpecialist = String(contributor?.role ?? '').trim().toLowerCase() === 'specialist';
       const matchRows = mxGetPermissionRows(name);
-      const expandable = isSpecialist && matchRows.length > 0;
+      const expandable = allowExpand && isSpecialist && matchRows.length > 0;
       const dt = mxFormatDateTime(contributor?.date);
 
       const item = document.createElement('div');
@@ -2014,6 +2306,7 @@
     const mostRecent = filtered[0];
     const recentRows = mxGetPermissionRows(mostRecent?.name);
     const recentRelevant = relevantRows(recentRows);
+    const recentFallback = buildOtherLanguageFallbackModel(recentRows);
     const rawRecentPermission = permissionFor(recentRelevant);
     const recentPermission = isRegionFallbackOnly(recentRelevant) && !isWarningPermission(rawRecentPermission)
       ? ''
@@ -2022,9 +2315,28 @@
     mostRecentSection.className = 'mxm-most-recent';
     mostRecentSection.innerHTML = `<div class="mxm-line"><div class="mxm-eyebrow">${mxIcon('clock')}Most recent</div>${mxStatus(recentPermission)}</div>`;
 
-    const recentBuilt = buildItemRow(mostRecent, true, recentPermission);
+    const recentBuilt = buildItemRow(mostRecent, true, recentPermission, !recentFallback);
     mostRecentSection.appendChild(recentBuilt.item);
-    if (recentBuilt.expandable) {
+    if (recentFallback) {
+      const fallbackHolder = document.createElement('div');
+      fallbackHolder.innerHTML = renderOtherLanguageFallbackHtml(recentFallback, { asAssistant: false, includeSharedLinks: true });
+      const fallbackEl = fallbackHolder.firstElementChild;
+      if (fallbackEl) {
+        const toggleBtn = fallbackEl.querySelector('.mxm-other-pref-toggle');
+        const disclosure = fallbackEl.querySelector('.mxm-other-pref-disclosure');
+        if (toggleBtn && disclosure) {
+          toggleBtn.onclick = (e) => {
+            e.stopPropagation();
+            const open = !disclosure.classList.contains('is-open');
+            disclosure.inert = !open;
+            disclosure.classList.toggle('is-open', open);
+            disclosure.setAttribute('aria-hidden', String(!open));
+            toggleBtn.setAttribute('aria-expanded', String(open));
+          };
+        }
+        mostRecentSection.appendChild(fallbackEl);
+      }
+    } else if (recentBuilt.expandable) {
       attachDisclosure(mostRecentSection, recentBuilt.who, renderDropdown(recentBuilt.matchRows, recentBuilt.showStatus));
     }
     panel.appendChild(mostRecentSection);
@@ -2279,7 +2591,7 @@
     ['lyrics_richsync_added', 'Word timing'], ['lyrics_richsync_changed', 'Word timing']
   ]);
 
-  function readHistory(html, trackId, languages = []) {
+  function readHistory(html, trackId, languages = [], meta = null) {
     const script = html.match(/<script\b[^>]*\bid=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
     if (script) {
       const data = JSON.parse(script[1]).props?.pageProps?.data;
@@ -2289,6 +2601,8 @@
       const code = languageKey(lyrics?.language);
       if (code && code !== 'und') languages.push(code);
       if (lyrics?.languageDescription) languages.push(languageKey(lyrics.languageDescription));
+      const rawLabel = cleanSheetText(lyrics?.languageDescription);
+      if (meta && rawLabel && languageKey(rawLabel) !== 'und') meta.languageLabel = rawLabel;
       const history = data?.crowdTrackHistoryGet;
       if (Array.isArray(history?.data)) return history.data;
       if (data?.trackInfo?.error || history?.error) throw new Error('Track history unavailable');
@@ -2349,8 +2663,9 @@
           try {
             if (res.status >= 400) throw new Error('Track page returned ' + res.status);
             const languages = [];
-            const history = groupActivity(readHistory(res.responseText, trackId, languages));
-            resolve({ history, languages });
+            const meta = { languageLabel: '' };
+            const history = groupActivity(readHistory(res.responseText, trackId, languages, meta));
+            resolve({ history, languages, languageLabel: meta.languageLabel });
           } catch (error) { reject(error); }
         },
         onerror: reject, ontimeout: () => reject(new Error('Track request timed out'))
@@ -2367,9 +2682,10 @@
       const permissions = fetchPermissionData({ force: forcePermissions });
       for (let attempt = 0; attempt < 4 && current(); attempt++) {
         try {
-          const [{ history, languages }] = await Promise.all([loadHistory(url, trackId), permissions]);
+          const [{ history, languages, languageLabel }] = await Promise.all([loadHistory(url, trackId), permissions]);
           if (!current()) return null;
           trackLanguages = languages;
+          trackLanguageLabel = languageLabel || '';
           currentPageContributors = history;
           lastLyricsUrl = url;
           debugLog('Grouped contributor activity', history);
@@ -2416,6 +2732,7 @@
     pendingRequest = null;
     dismissWarning?.();
     trackLanguages = [];
+    trackLanguageLabel = '';
     currentPageContributors = [];
     lastTaskId = id;
     lastLyricsUrl = '';
@@ -3407,17 +3724,6 @@
     }, 0);
   });
 
-  const buildPopupLinkPairs = (rows) => {
-    const mxLinks = [...new Set(rows.map((r) => mxSafeUrl(r.musixmatch_link)).filter(Boolean))];
-    const slLinks = [...new Set(rows.map((r) => mxSafeUrl(r.slack_link)).filter(Boolean))];
-    const count = Math.max(mxLinks.length, slLinks.length);
-    const pairs = [];
-    for (let i = 0; i < count; i++) {
-      pairs.push({ musixmatch_link: mxLinks[i] || '', slack_link: slLinks[i] || '' });
-    }
-    return pairs;
-  };
-
   // Overwrite confirmation popup
   const createOverwritePopup = (contributorName, permission) => {
     const safeName = String(contributorName || '');
@@ -4019,6 +4325,171 @@
       line-height: 1.5;
     }
 
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: 0;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-msg {
+      margin: 0 0 7px;
+      color: var(--mxm-asst-dim);
+      font-size: 12px;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-card {
+      padding: 8px 9px;
+      border: 1px solid var(--mxm-asst-divider);
+      border-radius: 8px;
+      background: var(--mxm-asst-well);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-caption {
+      margin: 0 0 5px;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.3;
+      color: var(--mxm-asst-dim);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-lang {
+      font-size: 12.5px;
+      font-weight: 600;
+      line-height: 1.35;
+      text-align: left;
+      color: var(--mxm-asst-fg);
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-badges {
+      display: inline-flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 4px;
+      flex: 0 1 auto;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-notes {
+      margin-top: 6px;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-note {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-note + .mxm-other-pref-note {
+      margin-top: 5px;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-more {
+      margin-top: 7px;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 9px;
+      border: 1px solid var(--mxm-asst-divider);
+      border-radius: 8px;
+      background: var(--mxm-asst-bg);
+      color: var(--mxm-asst-dim);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 550;
+      line-height: 1.3;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-toggle:hover {
+      background: var(--mxm-asst-hover);
+      color: var(--mxm-asst-fg);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-toggle:focus-visible {
+      outline: 2px solid var(--mxm-asst-accent);
+      outline-offset: 2px;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-toggle .mxm-icon-down {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      stroke-width: 2;
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-toggle[aria-expanded="true"] .mxm-icon-down {
+      transform: rotate(180deg);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-disclosure {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      visibility: hidden;
+      transition: grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, visibility 0s linear 180ms;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-disclosure.is-open {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      visibility: visible;
+      transition: grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, visibility 0s;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-disclosure > .mxm-disclosure-inner {
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-list {
+      margin-top: 6px;
+      padding: 8px 9px;
+      border: 1px solid var(--mxm-asst-divider);
+      border-radius: 8px;
+      background: var(--mxm-asst-well);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-extra + .mxm-other-pref-extra {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--mxm-asst-divider);
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-group-links {
+      margin-top: 7px;
+    }
+
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev .mxm-asst-other-pref .mxm-other-pref-card,
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev .mxm-asst-other-pref .mxm-other-pref-list,
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev .mxm-asst-other-pref .mxm-other-pref-extra + .mxm-other-pref-extra,
+    .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-card.is-dev .mxm-asst-other-pref .mxm-other-pref-toggle {
+      border-color: var(--mxm-asst-dev-divider);
+    }
+
     .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-empty-state {
       margin: 0;
       color: var(--mxm-asst-dim);
@@ -4106,7 +4577,10 @@
       .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-well,
       .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-dev-icon,
       .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts a,
-      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts button {
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-contacts button,
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-toggle,
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-other-pref .mxm-other-pref-toggle .mxm-icon-down,
+      .${ASSISTANT_WRAPPER_CLASS} .mxm-asst-disclosure {
         animation: none !important;
         transition: none !important;
       }
@@ -4127,27 +4601,6 @@
     document.head.appendChild(styleEl);
     return styleEl;
   };
-  const groupLanguageRows = (matchRows) => {
-    const groups = Object.create(null);
-    const unlabelled = [];
-
-    for (let i = 0; i < matchRows.length; i++) {
-      const row = matchRows[i];
-      if (!row || typeof row !== 'object') continue;
-      const lang = typeof row.language === 'string' ? row.language.trim() : '';
-      if (lang) {
-        if (!groups[lang]) groups[lang] = [];
-        groups[lang].push(row);
-      } else {
-        unlabelled.push(row);
-      }
-    }
-
-    const entries = Object.entries(groups);
-    if (unlabelled.length) entries.push(['', unlabelled]);
-    return entries;
-  };
-
   const buildContributorCardModel = () => {
     const contributor = currentPageContributors[0];
     const rawName = typeof contributor.name === 'string' ? contributor.name.trim() : String(contributor.name || '').trim();
@@ -4164,12 +4617,13 @@
       )];
       return { language, permission, notes };
     });
+    const fallback = languageGroups.length === 0 ? buildOtherLanguageFallbackModel(matchRows) : null;
 
     const rawMxmLink = matchRows.find((r) => r && r.musixmatch_link)?.musixmatch_link || '';
     const rawSlackLink = matchRows.find((r) => r && r.slack_link)?.slack_link || '';
     const mxmLink = mxSafeUrl(rawMxmLink) ? rawMxmLink.trim() : '';
     const slackLink = mxSafeUrl(rawSlackLink) ? rawSlackLink.trim() : '';
-    const contactEntry = (mxmLink || slackLink)
+    const contactEntry = !(fallback && fallback.showLinksPerGroup) && (mxmLink || slackLink)
       ? { ...(matchRows[0] || {}), musixmatch_link: mxmLink, slack_link: slackLink }
       : null;
 
@@ -4180,6 +4634,7 @@
       isDev,
       ts,
       languageGroups,
+      fallback,
       contactEntry
     };
   };
@@ -4222,7 +4677,9 @@
             ` : ''}
           </div>
         `).join('')
-      : '<p class="mxm-asst-empty-detail">No matching overwrite preference.</p>';
+      : model.fallback
+        ? renderOtherLanguageFallbackHtml(model.fallback, { asAssistant: true, includeSharedLinks: false })
+        : '<p class="mxm-asst-empty-detail">No matching overwrite preference.</p>';
 
     const contactsDividerClass = model.languageGroups.length > 1 ? ' has-divider' : '';
 
@@ -4295,6 +4752,18 @@
   const assistantCard = document.createElement('div');
   assistantCard.className = ASSISTANT_WRAPPER_CLASS;
   enableClippedNameHint(assistantCard);
+  assistantCard.addEventListener('click', (event) => {
+    const toggleBtn = event.target.closest?.('.mxm-other-pref-toggle');
+    if (!toggleBtn || !assistantCard.contains(toggleBtn)) return;
+    const disclosure = toggleBtn.nextElementSibling;
+    if (!disclosure || !disclosure.classList.contains('mxm-other-pref-disclosure')) return;
+    event.stopPropagation();
+    const open = !disclosure.classList.contains('is-open');
+    disclosure.inert = !open;
+    disclosure.classList.toggle('is-open', open);
+    disclosure.setAttribute('aria-hidden', String(!open));
+    toggleBtn.setAttribute('aria-expanded', String(open));
+  });
   let renderedActivity;
   let renderedPermissionVersion = -1;
   function updateContributorDataCard(target = currentPageContributors.length && findAssistantBody()) {
