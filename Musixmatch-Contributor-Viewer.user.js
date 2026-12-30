@@ -34,16 +34,6 @@
   let lastLyricsUrl = '', lastTaskId = '',
     isDark = localStorage.getItem('mxmTheme') === null ? true : localStorage.getItem('mxmTheme') === 'dark',
     permissionData = Object.create(null);
-  const EMPTY_PERMISSION_ROWS = Object.freeze([]);
-  const LOOKUP_CACHE_LIMIT = 500;
-  const createEmptyPermissionIndex = () => ({
-    raw: new Map(),
-    norm: new Map(),
-    initial: new Map(),
-    lookupCache: new Map(),
-    summary: Object.create(null)
-  });
-  let permissionIndex = createEmptyPermissionIndex();
   let permissionRowCount = 0;
   let lastPermissionFetch = 0;
   let permissionCacheSource = 'none'; // 'none' | 'live' | 'cache'
@@ -121,90 +111,26 @@
     }
   };
 
-  // Emoji sequences (subdivision tag flags, keycaps, regional-indicator flags,
-  // and Extended_Pictographic ZWJ/variation/skin-tone chains) are stripped before
-  // NFKC so symbols like ™ or ℹ never expand into letters.
-  const EMOJI_ATOM_SRC = '(?:\\u{1F3F4}[\\u{E0020}-\\u{E007E}]+\\u{E007F}|[0-9#*]\\uFE0F?\\u20E3|\\p{Regional_Indicator}{2}|\\p{Extended_Pictographic}(?:\\uFE0E|\\uFE0F|\\p{Emoji_Modifier})*)';
-  const EMOJI_SEQ_RE = new RegExp(`${EMOJI_ATOM_SRC}(?:\\u200D${EMOJI_ATOM_SRC})*`, 'gu');
-  const EXTRA_DECOR_SYMBOL_RE = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\p{S}\u{E0020}-\u{E007F}\u20DD-\u20E0\u20E2-\u20E4]/gu;
-  const VARIATION_SELECTOR_RE = /[\uFE0E\uFE0F]/g;
-  const INVISIBLE_FORMAT_RE = /[\u00AD\u034F\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
-  const JOINER_SCRIPT_CLASS = '[\\p{Script=Arabic}\\p{Script=Syriac}\\p{Script=Thaana}\\p{Script=Devanagari}\\p{Script=Bengali}\\p{Script=Gurmukhi}\\p{Script=Gujarati}\\p{Script=Oriya}\\p{Script=Tamil}\\p{Script=Telugu}\\p{Script=Kannada}\\p{Script=Malayalam}\\p{Script=Sinhala}\\p{Script=Myanmar}\\p{Script=Khmer}\\p{Script=Tibetan}]';
-  const KEEP_OR_DROP_JOINER_RE = new RegExp(
-    `((?<=${JOINER_SCRIPT_CLASS}\\p{M}*)[\\u200C\\u200D](?=${JOINER_SCRIPT_CLASS})|(?<=${JOINER_SCRIPT_CLASS}\\p{M}+)\\u200D)|[\\u200C\\u200D]`,
-    'gu'
-  );
-  const RAW_PRESERVE_JOINER_RE = new RegExp(
-    `(${EMOJI_ATOM_SRC}(?:\\u200D${EMOJI_ATOM_SRC})*)|((?<=${JOINER_SCRIPT_CLASS}\\p{M}*)[\\u200C\\u200D](?=${JOINER_SCRIPT_CLASS})|(?<=${JOINER_SCRIPT_CLASS}\\p{M}+)\\u200D)|[\\u200C\\u200D]`,
-    'gu'
-  );
-  const NON_NAME_PUNCT_RE = /[\p{P}\p{S}\p{Cc}]+/gu;
-  const INITIAL_TOKEN_RE = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]\p{M}*$/u;
-  const INITIAL_HEAD_RE = /^([\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]\p{M}*)/u;
-  const LETTER_CHAR_RE = /\p{L}/gu;
+  const normalizeName = name => {
+    if (!name) return '';
+    const parts = name.trim().split(' ').filter(part => part.length > 0);
+    if (parts.length === 0) return '';
+    if (parts.length === 1) return parts[0].toLowerCase();
 
-  const normalizeJoiners = (value) => value.replace(KEEP_OR_DROP_JOINER_RE, (_, keep) => keep || '');
-
-  const analyzeName = (name) => {
-    const input = String(name ?? '');
-    const rawBase = input
-      .replace(INVISIBLE_FORMAT_RE, '')
-      .replace(RAW_PRESERVE_JOINER_RE, (_, emojiSeq, keepJoiner) => emojiSeq || keepJoiner || '')
-      .replace(VARIATION_SELECTOR_RE, '');
-    const rawKey = rawBase.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
-
-    const decorParts = [];
-    const withoutEmoji = input
-      .replace(EMOJI_SEQ_RE, (match) => {
-        decorParts.push(match.replace(VARIATION_SELECTOR_RE, ''));
-        return ' ';
-      })
-      .replace(EXTRA_DECOR_SYMBOL_RE, (match) => {
-        decorParts.push(match);
-        return ' ';
-      });
-
-    const stripped = normalizeJoiners(
-      withoutEmoji
-        .replace(VARIATION_SELECTOR_RE, '')
-        .replace(INVISIBLE_FORMAT_RE, '')
-    );
-    const normKey = stripped
-      .normalize('NFKC')
-      .toLowerCase()
-      .replace(NON_NAME_PUNCT_RE, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    const parts = normKey ? normKey.split(' ') : [];
-    let initialKey = '';
-    let isInitialForm = false;
-    if (parts.length >= 2) {
-      const firstLetterLen = (parts[0].match(LETTER_CHAR_RE) || []).length;
-      const last = parts[parts.length - 1];
-      if (firstLetterLen >= 2) {
-        if (INITIAL_TOKEN_RE.test(last)) {
-          isInitialForm = true;
-          initialKey = `${parts.slice(0, -1).join(' ')} ${last}`;
-        } else {
-          const lastLetterLen = (last.match(LETTER_CHAR_RE) || []).length;
-          const head = last.match(INITIAL_HEAD_RE);
-          if (lastLetterLen >= 2 && head) {
-            initialKey = `${parts.slice(0, -1).join(' ')} ${head[1]}`;
-          }
-        }
-      }
+    // Handle cases where second part is just a single letter (with or without period)
+    const secondPart = parts[1].replace(/\.$/, ''); // Remove trailing period
+    if (secondPart.length === 1) {
+      return `${parts[0].toLowerCase()} ${secondPart.toLowerCase()}`;
     }
-
-    const emojiSig = decorParts.join(' ').replace(/\s+/g, ' ').trim();
-    return { rawKey, normKey, initialKey, isInitialForm, emojiSig };
+    if (secondPart.length > 1) {
+      return `${parts[0].toLowerCase()} ${secondPart[0].toLowerCase()}`;
+    }
+    // If secondPart is empty, just return the first part
+    return parts[0].toLowerCase();
   };
 
-  const normalizeName = (name) => analyzeName(name).normKey;
-
   const cleanSheetText = (value, preserveNewlines = false) => {
-    // Preserve ZWNJ/ZWJ in display text so ZWJ emoji and Persian/Indic names stay intact.
-    const stripped = String(value ?? '').replace(/[\u200B\uFEFF]/g, '');
+    const stripped = String(value ?? '').replace(/[\u200B-\u200D\uFEFF]/g, '');
     if (preserveNewlines) {
       return stripped
         .replace(/\r\n?/g, '\n')
@@ -335,11 +261,10 @@
               throw new Error('Unexpected merged header cell');
             }
           }
-          const cleanHeader = (text) => text.replace(/[\u200B-\u200D\uFEFF]/g, '').toLowerCase();
-          const hA = cleanHeader(aText);
-          const hB = cleanHeader(bText);
-          const hC = cleanHeader(cText);
-          const hD = cleanHeader(dText);
+          const hA = aText.toLowerCase();
+          const hB = bText.toLowerCase();
+          const hC = cText.toLowerCase();
+          const hD = dText.toLowerCase();
           if (hA !== 'language' || hB !== 'specialist' || !/^permission\b/.test(hC) || !/^notes?\b/.test(hD)) {
             throw new Error('Unexpected spreadsheet headers');
           }
@@ -384,115 +309,11 @@
     return records;
   };
 
-  const canonicalMxmId = (rawUrl) => {
-    if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
-    try {
-      const parsed = new URL(rawUrl.trim());
-      const host = parsed.hostname.toLowerCase();
-      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || !ALLOWED_MXM_HOSTS.has(host)) return '';
-      const match = parsed.pathname.match(/^\/profile\/([A-Za-z0-9._~-]+)\/?$/);
-      return match ? `mxm:${match[1].toLowerCase()}` : '';
-    } catch {
-      return '';
-    }
-  };
-
-  const canonicalSlackId = (rawUrl) => {
-    if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
-    try {
-      const parsed = new URL(rawUrl.trim());
-      const host = parsed.hostname.toLowerCase();
-      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || !ALLOWED_SLACK_HOSTS.has(host)) return null;
-      const match = parsed.pathname.match(/^\/(team|archives)\/([A-Za-z0-9_-]+)\/?$/);
-      return match ? { host, key: `slack:${host}:${match[1]}:${match[2]}` } : null;
-    } catch {
-      return null;
-    }
-  };
-
-  const evaluateSpecialistBucket = (records, mode) => {
-    if (!records.length) return { valid: false, entries: EMPTY_PERMISSION_ROWS, hasInitialRow: false };
-
-    const mxmIds = new Set();
-    const slackIds = new Set();
-    const slackByHost = new Map();
-    let hasMxmOnly = false;
-    let hasSlackOnly = false;
-    let hasBoth = false;
-
-    for (const rec of records) {
-      if (rec.mxmId) mxmIds.add(rec.mxmId);
-      if (rec.slackId) {
-        slackIds.add(rec.slackId.key);
-        let hostSet = slackByHost.get(rec.slackId.host);
-        if (!hostSet) {
-          hostSet = new Set();
-          slackByHost.set(rec.slackId.host, hostSet);
-        }
-        hostSet.add(rec.slackId.key);
-      }
-      if (rec.mxmId && rec.slackId) hasBoth = true;
-      else if (rec.mxmId) hasMxmOnly = true;
-      else if (rec.slackId) hasSlackOnly = true;
-    }
-
-    if (mxmIds.size > 1) return { valid: false, entries: EMPTY_PERMISSION_ROWS, hasInitialRow: false };
-    for (const hostSet of slackByHost.values()) {
-      if (hostSet.size > 1) return { valid: false, entries: EMPTY_PERMISSION_ROWS, hasInitialRow: false };
-    }
-    if (slackIds.size > 1 && !(mxmIds.size === 1 && records.every((rec) => !rec.slackId || rec.mxmId))) {
-      return { valid: false, entries: EMPTY_PERMISSION_ROWS, hasInitialRow: false };
-    }
-    if (hasMxmOnly && hasSlackOnly && !hasBoth) {
-      return { valid: false, entries: EMPTY_PERMISSION_ROWS, hasInitialRow: false };
-    }
-
-    const onlyMxmId = mxmIds.size === 1 ? [...mxmIds][0] : '';
-    const onlySlackKey = slackIds.size === 1 ? [...slackIds][0] : '';
-    const allShareVerifiedLink = Boolean(
-      (onlyMxmId && records.every((rec) => rec.mxmId === onlyMxmId)) ||
-      (onlySlackKey && records.every((rec) => rec.slackId && rec.slackId.key === onlySlackKey))
-    );
-
-    if (mode === 'initial') {
-      const normKeys = new Set(records.map((rec) => rec.normKey));
-      if (normKeys.size > 1 && !allShareVerifiedLink) {
-        return { valid: false, entries: EMPTY_PERMISSION_ROWS, hasInitialRow: false };
-      }
-    }
-
-    if (mode === 'norm' || mode === 'initial') {
-      const emojiSigs = new Set(records.map((rec) => rec.emojiSig));
-      if (emojiSigs.size > 1 && !allShareVerifiedLink) {
-        return { valid: false, entries: EMPTY_PERMISSION_ROWS, hasInitialRow: false };
-      }
-    }
-
-    return {
-      valid: true,
-      entries: Object.freeze(records.map((rec) => rec.entry)),
-      hasInitialRow: records.some((rec) => rec.isInitialForm)
-    };
-  };
-
-  const addBucketRecord = (map, key, rec) => {
-    if (!key) return;
-    let bucket = map.get(key);
-    if (!bucket) {
-      bucket = [];
-      map.set(key, bucket);
-    }
-    bucket.push(rec);
-  };
-
-  const buildPermissionIndex = (rows) => {
-    const rawGroups = new Map();
-    const normGroups = new Map();
-    const initialGroups = new Map();
-
+  const buildPermissionMap = (rows) => {
+    const data = Object.create(null);
     rows.forEach((row) => {
-      const info = analyzeName(row?.name);
-      if (!info.normKey) return;
+      const key = row.name?.trim().toLowerCase();
+      if (!key) return;
 
       const entry = {
         permission: (row.permission || '').trim().toLowerCase(),
@@ -501,75 +322,25 @@
         musixmatch_link: row.musixmatch_link || '',
         slack_link: row.slack_link || ''
       };
-      const rec = {
-        entry,
-        rawKey: info.rawKey,
-        normKey: info.normKey,
-        initialKey: info.initialKey,
-        isInitialForm: info.isInitialForm,
-        emojiSig: info.emojiSig,
-        mxmId: canonicalMxmId(entry.musixmatch_link),
-        slackId: canonicalSlackId(entry.slack_link)
-      };
 
-      addBucketRecord(rawGroups, info.rawKey, rec);
-      addBucketRecord(normGroups, info.normKey, rec);
-      addBucketRecord(initialGroups, info.initialKey, rec);
-    });
+      // Store under raw key (lowercased)
+      if (!data[key]) data[key] = [];
+      data[key].push(entry);
 
-    const index = createEmptyPermissionIndex();
-    for (const [key, records] of rawGroups) {
-      index.raw.set(key, evaluateSpecialistBucket(records, 'raw'));
-    }
-    for (const [key, records] of normGroups) {
-      const evaluated = evaluateSpecialistBucket(records, 'norm');
-      index.norm.set(key, evaluated);
-      if (evaluated.valid) index.summary[key] = evaluated.entries;
-    }
-    for (const [key, records] of initialGroups) {
-      index.initial.set(key, evaluateSpecialistBucket(records, 'initial'));
-    }
-    return index;
-  };
-
-  const lookupPermissionRowsFromIndex = (index, name) => {
-    const cacheKey = String(name ?? '');
-    if (index.lookupCache.has(cacheKey)) {
-      return index.lookupCache.get(cacheKey);
-    }
-
-    const info = analyzeName(cacheKey);
-    let result = EMPTY_PERMISSION_ROWS;
-    if (info.normKey) {
-      const rawBucket = index.raw.get(info.rawKey);
-      const normBucket = index.norm.get(info.normKey);
-
-      if (rawBucket && !rawBucket.valid) {
-        result = EMPTY_PERMISSION_ROWS;
-      } else if (rawBucket && rawBucket.valid) {
-        result = (normBucket && normBucket.valid) ? normBucket.entries : rawBucket.entries;
-      } else if (normBucket) {
-        result = normBucket.valid ? normBucket.entries : EMPTY_PERMISSION_ROWS;
-      } else if (info.initialKey) {
-        const initBucket = index.initial.get(info.initialKey);
-        if (initBucket && initBucket.valid && (info.isInitialForm || initBucket.hasInitialRow)) {
-          result = initBucket.entries;
-        }
+      // Also store under normalized key to handle "Name M." vs "Name M" issues
+      const normalizedKey = normalizeName(row.name);
+      if (normalizedKey && normalizedKey !== key) {
+        if (!data[normalizedKey]) data[normalizedKey] = [];
+        data[normalizedKey].push(entry);
       }
-    }
-
-    if (index.lookupCache.size >= LOOKUP_CACHE_LIMIT) {
-      index.lookupCache.clear();
-    }
-    index.lookupCache.set(cacheKey, result);
-    return result;
+    });
+    return data;
   };
 
   const applyPermissionSnapshot = (rows, fetchedAt, source) => {
     const signature = JSON.stringify(rows);
     const rowsChanged = signature !== permissionRowsSignature;
-    permissionIndex = buildPermissionIndex(rows);
-    permissionData = permissionIndex.summary;
+    permissionData = buildPermissionMap(rows);
     permissionRowCount = rows.length;
     lastPermissionFetch = fetchedAt;
     permissionCacheSource = source;
@@ -1036,8 +807,12 @@
   }
 
   const mxGetPermissionRows = (name) => {
-    const rows = lookupPermissionRowsFromIndex(permissionIndex, name);
-    if (!rows.length) return [];
+    const safeName = String(name ?? '');
+    const keyExact = safeName.toLowerCase();
+    const keyInit = normalizeName(safeName);
+    const exactRows = keyExact && mxHas(permissionData, keyExact) ? permissionData[keyExact] : null;
+    const initRows = keyInit && mxHas(permissionData, keyInit) ? permissionData[keyInit] : null;
+    const rows = (exactRows?.length ? exactRows : initRows) || [];
     const primary = relevantRows(rows);
     return [...primary, ...rows.filter(row => !primary.includes(row))];
   };
@@ -3636,7 +3411,8 @@
   // Overwrite confirmation popup
   const createOverwritePopup = (contributorName, permission) => {
     const safeName = String(contributorName || '');
-    const nameInfo = analyzeName(safeName);
+    const keyExact = safeName.toLowerCase();
+    const keyInit = normalizeName(safeName);
     const rawPerm = normalizePermission(permission);
     const permVariant = ['ask', 'yes', 'no'].includes(rawPerm) ? rawPerm : 'unknown';
     const permIcon = permVariant === 'unknown' ? 'info' : permVariant;
@@ -3644,9 +3420,8 @@
     debugLog('Creating overwrite popup:', {
       contributorName: safeName,
       permission: rawPerm,
-      rawKey: nameInfo.rawKey,
-      normKey: nameInfo.normKey,
-      initialKey: nameInfo.initialKey
+      keyExact,
+      keyInit
     });
 
     const popup = document.createElement('div');
@@ -4643,9 +4418,8 @@
     if (!lastTaskId || activeTrack() !== lastTaskId || confirmedSendButton === target) return;
     const latest = currentPageContributors[0];
     if (!latest) return;
-    const latestInfo = analyzeName(latest.name);
-    const myInfo = analyzeName(localStorage.getItem('mxmMyName'));
-    if (latestInfo.normKey && myInfo.normKey && latestInfo.rawKey === myInfo.rawKey) return;
+    const name = latest.name.toLowerCase();
+    if (name === localStorage.getItem('mxmMyName')?.trim().toLowerCase()) return;
     const rows = mxGetPermissionRows(latest.name);
     const permission = permissionFor(relevantRows(rows));
     if (permission !== 'ask' && permission !== 'no') return;
