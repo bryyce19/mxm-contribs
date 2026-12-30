@@ -111,22 +111,32 @@
     }
   };
 
+  const PERMISSION_EMOJI_RE = /(?:\p{Extended_Pictographic}(?:[\u{E0020}-\u{E007E}]+\u{E007F}|\p{Emoji_Modifier}|[\uFE0E\uFE0F])*(?:\u200D\p{Extended_Pictographic}(?:[\u{E0020}-\u{E007E}]+\u{E007F}|\p{Emoji_Modifier}|[\uFE0E\uFE0F])*)*|\p{Regional_Indicator}+|[#*0-9][\uFE0E\uFE0F]?\u20E3)/gu;
+  const PERMISSION_EMOJI_MOD_RE = /[\uFE0E\uFE0F]|\p{Emoji_Modifier}/gu;
+  const normalizePermissionName = name => String(name ?? '')
+    .replace(PERMISSION_EMOJI_RE, ' ')
+    .replace(PERMISSION_EMOJI_MOD_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
   const normalizeName = name => {
-    if (!name) return '';
-    const parts = name.trim().split(' ').filter(part => part.length > 0);
+    const cleaned = normalizePermissionName(name);
+    if (!cleaned) return '';
+    const parts = cleaned.split(' ').filter(part => part.length > 0);
     if (parts.length === 0) return '';
-    if (parts.length === 1) return parts[0].toLowerCase();
+    if (parts.length === 1) return parts[0];
 
     // Handle cases where second part is just a single letter (with or without period)
     const secondPart = parts[1].replace(/\.$/, ''); // Remove trailing period
     if (secondPart.length === 1) {
-      return `${parts[0].toLowerCase()} ${secondPart.toLowerCase()}`;
+      return `${parts[0]} ${secondPart}`;
     }
     if (secondPart.length > 1) {
-      return `${parts[0].toLowerCase()} ${secondPart[0].toLowerCase()}`;
+      return `${parts[0]} ${secondPart[0]}`;
     }
     // If secondPart is empty, just return the first part
-    return parts[0].toLowerCase();
+    return parts[0];
   };
 
   const cleanSheetText = (value, preserveNewlines = false) => {
@@ -312,7 +322,7 @@
   const buildPermissionMap = (rows) => {
     const data = Object.create(null);
     rows.forEach((row) => {
-      const key = row.name?.trim().toLowerCase();
+      const key = normalizePermissionName(row.name);
       if (!key) return;
 
       const entry = {
@@ -808,7 +818,7 @@
 
   const mxGetPermissionRows = (name) => {
     const safeName = String(name ?? '');
-    const keyExact = safeName.toLowerCase();
+    const keyExact = normalizePermissionName(safeName);
     const keyInit = normalizeName(safeName);
     const exactRows = keyExact && mxHas(permissionData, keyExact) ? permissionData[keyExact] : null;
     const initRows = keyInit && mxHas(permissionData, keyInit) ? permissionData[keyInit] : null;
@@ -3411,7 +3421,7 @@
   // Overwrite confirmation popup
   const createOverwritePopup = (contributorName, permission) => {
     const safeName = String(contributorName || '');
-    const keyExact = safeName.toLowerCase();
+    const keyExact = normalizePermissionName(safeName);
     const keyInit = normalizeName(safeName);
     const rawPerm = normalizePermission(permission);
     const permVariant = ['ask', 'yes', 'no'].includes(rawPerm) ? rawPerm : 'unknown';
